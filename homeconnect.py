@@ -1723,6 +1723,8 @@ def _format_close_list(order):
         murl = (t.get("url") or "").strip()
         if murl and murl != "-":
             lines.append(f'📍 <a href="{e(murl)}">Buka Maps</a>')
+        else:
+            lines.append("📍:")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
@@ -1968,6 +1970,8 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             entry_lines = [line1, line2]
             if link and link != "-":
                 entry_lines.append(f'📍 <a href="{e(link)}">Buka Maps</a>')
+            else:
+                entry_lines.append("📍:")
             paras.append("\n".join(entry_lines))
 
         await send_long(msg, "\n\n".join(paras), html_mode=True, reply_markup=MAIN_KB)
