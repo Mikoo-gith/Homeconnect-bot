@@ -444,6 +444,31 @@ def needs_full_address(addr):
     return not has_detail
 
 
+def format_wilayah_address(addr):
+    """Ambil bagian alamat mulai dari Kelurahan, Kecamatan, Kota/Kabupaten, Provinsi, Kode Pos."""
+    raw = (addr or "").strip()
+    if not raw or raw in ("-", "(alamat tidak ditemukan)"):
+        return "-"
+    parts = [p.strip() for p in raw.split(",") if p.strip()]
+    while parts and parts[-1].lower() in ("indonesia", "java", "jawa"):
+        parts.pop()
+    if not parts:
+        return "-"
+
+    has_postcode = bool(re.fullmatch(r"\d{5}", parts[-1]))
+    take = 5 if has_postcode else 4
+    selected = parts[-take:] if len(parts) >= take else list(parts)
+
+    non_wilayah_rx = re.compile(
+        r"^(rt\.?|rw\.?|jl\.?|jalan|gg\.?|gang|perum\.?|perumahan|komp\.?|komplek|blok|cluster|raya|kav\.?|no\.?|villa|griya|taman|pesona|pondok)\b",
+        re.I,
+    )
+    while len(selected) > 1 and non_wilayah_rx.match(selected[0]):
+        selected.pop(0)
+
+    return ", ".join(selected) if selected else "-"
+
+
 def _format_nominatim(data, url_place=""):
     addr = data.get("address") or {}
     place = (data.get("name") or "").strip()
@@ -990,16 +1015,11 @@ def gmaps_links(start, order, offset=0):
 
 def mark_of(t):
     s = t.get("status")
-    no_loc_tag = "❓ LOKASI KOSONG " if t.get("coord") is None else ""
-    far_tag = "📌 JAUH " if t.get("is_far") else ""
-    prefix = f"{no_loc_tag}{far_tag}"
     if s == "BARU":
-        return f"{prefix}🆕 BARU "
+        return "🆕 BARU "
     if s == "LAMA":
-        return f"{prefix}♻️ LAMA (sejak {t['since']}) "
-    if s == "AKTIF":
-        return f"{prefix}⏳ (sejak {t['since']}) "
-    return prefix
+        return f"♻️ LAMA (sejak {t['since']}) "
+    return ""
 
 
 def date_key(x):
@@ -1027,37 +1047,19 @@ def _route_km_from_matrix(start, order, pts_map, dist):
 
 def _format_ticket_entry(n, t, include_date=False):
     e = html.escape
-    no_loc = t.get("coord") is None
     wa = wa_link(t)
-    num_wa = norm_phone(t.get("phone"))
-    link_parts = []
-    if not no_loc:
-        murl = e(t.get("url") or maps_url(t["coord"]))
-        link_parts.append(f'🔗 <a href="{murl}">Buka Maps</a>')
-    elif t.get("url"):
-        link_parts.append(f'🔗 <a href="{e(t["url"])}">Buka Maps</a>')
-    else:
-        link_parts.append("⚠️ Belum ada link lokasi")
+    murl = (t.get("url") or "").strip()
 
-    if wa:
-        wa_label = f"wa.me/{e(num_wa)}" if no_loc else "Chat WA"
-        link_parts.append(f'💬 <a href="{e(wa)}">{wa_label}</a>')
-    elif no_loc:
-        link_parts.append("⚠️ Nomor WA kosong")
+    prefix = mark_of(t)
+    date_part = f"({e(t['ticket_date'])}) " if include_date else ""
+    line1 = f"{n}. {e(prefix)}{date_part}<b>{e(t['inc'])}</b> | {e(t.get('layanan') or '-')} | {e(t['odp'])}"
 
-    links = " | ".join(link_parts)
+    wa_part = f' 💬 <a href="{e(wa)}">Chat WA</a>' if wa else ""
+    line2 = f"👤 {e(t['name'])} ({e(t['phone'])}){wa_part}"
 
-    lines = [f"{n}. {e(mark_of(t))}<b>{e(t['inc'])}</b> | {e(t['odp'])}"]
-    if include_date:
-        lines.append(f"   📅 {e(t['ticket_date'])} | {e(t['jenis'])}")
-    lines.extend([
-        f"   🧾 Layanan: {e(t.get('layanan') or '-')}",
-        f"   👤 {e(t['name'])} ({e(t['phone'])})",
-        f"   📍 {e(t['address'])}",
-        f"   {links}",
-    ])
-    if no_loc:
-        lines.append(f"   📝 Template WA: <code>{e(wa_text(t))}</code>")
+    lines = [line1, line2]
+    if murl and murl != "-":
+        lines.append(f'📍 <a href="{e(murl)}">Buka Maps</a>')
     return "\n".join(lines)
 
 
@@ -1097,12 +1099,10 @@ def build_report(items, start, dist_matrices=None, is_fallback=False):
         paras = ["\n".join(head_lines)]
 
         num = 1
-        if no_loc:
-            paras.append(f"❓ <b>CP Tanpa Lokasi ({len(no_loc)} tiket — hubungi via WA dulu)</b>")
-            for t in no_loc:
-                t["is_far"] = False
-                paras.append(_format_ticket_entry(num, t, include_date=False))
-                num += 1
+        for t in no_loc:
+            t["is_far"] = False
+            paras.append(_format_ticket_entry(num, t, include_date=False))
+            num += 1
 
         prev_idx = 0
         for c_idx, cl in enumerate(clusters_meta, 1):
@@ -1154,12 +1154,10 @@ def build_aktif_report(items, start, dist_matrix=None, is_fallback=False):
     paras = ["\n".join(head_lines)]
 
     num = 1
-    if no_loc:
-        paras.append(f"❓ <b>CP Tanpa Lokasi ({len(no_loc)} tiket — hubungi via WA dulu)</b>")
-        for t in no_loc:
-            t["is_far"] = False
-            paras.append(_format_ticket_entry(num, t, include_date=True))
-            num += 1
+    for t in no_loc:
+        t["is_far"] = False
+        paras.append(_format_ticket_entry(num, t, include_date=True))
+        num += 1
 
     prev_idx = 0
     for c_idx, cl in enumerate(clusters_meta, 1):
@@ -1698,10 +1696,7 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if failed:
         extra.append("\n".join(
             ["❓ Tiket tanpa koordinat (sudah ditaruh paling atas & masuk /kendala):"]
-            + [
-                f"- {t['inc']} | {t['name']} ({t['phone']}) | {wa_link(t) or 'No WA kosong'}"
-                for t in failed
-            ]
+            + [f"- {t['inc']} | {t['name']} ({t['phone']})" for t in failed]
         ))
     if open_kendala:
         extra.append("\n".join(
@@ -1719,24 +1714,15 @@ def _format_close_list(order):
     e = html.escape
     parts = []
     for n, t in enumerate(order, 1):
-        no_loc = t.get("coord") is None
-        tags = []
-        if no_loc:
-            tags.append("❓ LOKASI KOSONG")
-        if t.get("is_far"):
-            tags.append("📌 JAUH")
-        tag_str = f"{' | '.join(tags)} | " if tags else ""
+        wa = wa_link(t)
+        wa_part = f' 💬 <a href="{e(wa)}">Chat WA</a>' if wa else ""
         lines = [
-            f"{n}. {e(tag_str)}/{e(t['inc'].strip())}",
-            f"👤 {e(t['name'])} ({e(t['phone'])}) | {e(t['odp'])}",
-            f"📍 {e(t['address'])}",
+            f"{n}. ({e(t['ticket_date'])}) /{e(t['inc'].strip())} | {e(t.get('layanan') or '-')} | {e(t['odp'])}",
+            f"👤 {e(t['name'])} ({e(t['phone'])}){wa_part}",
         ]
-        if no_loc:
-            wa = wa_link(t)
-            num_wa = norm_phone(t.get("phone"))
-            if wa:
-                lines.append(f'💬 <a href="{e(wa)}">wa.me/{e(num_wa)}</a>')
-            lines.append(f"📝 Template WA: <code>{e(wa_text(t))}</code>")
+        murl = (t.get("url") or "").strip()
+        if murl and murl != "-":
+            lines.append(f'📍 <a href="{e(murl)}">Buka Maps</a>')
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
@@ -1828,14 +1814,14 @@ async def close_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         msg_done = f"✅ {', '.join(d['inc'] for d in found)} dipindah ke tab Selesai.\nSisa tiket aktif: {len(sisa_aktif)}"
         if next_order:
             nxt = next_order[0]
-            msg_done += f"\n\n➡️ Lanjut #1 berikutnya: /{nxt['inc']} — {nxt['name']}\n📍 {nxt['address']}"
+            msg_done += f"\n\n➡️ Lanjut #1 berikutnya: /{nxt['inc']} — {nxt['name']}"
         status.append(msg_done)
     if missing:
         status.append("⚠️ Tidak ada di tiket aktif: " + ", ".join(missing))
     await update.message.reply_text("\n\n".join(status), reply_markup=MAIN_KB)
 
     for d in found:
-        await update.message.reply_text(d["alamat"] or "-")
+        await update.message.reply_text(format_wilayah_address(d.get("alamat", "")))
         await update.message.reply_text(close_template(d))
     return ConversationHandler.END
 
@@ -1895,10 +1881,13 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         open_rows = await asyncio.to_thread(store.load_kendala, "OPEN")
         aktif_map = await asyncio.to_thread(store.load_aktif)
 
-        # Pastikan tiket aktif yang lokasinya masih kosong selalu tampil meskipun belum ada di sheet Kendala
         seen_loc_incs = {
             r.get("inc") for r in open_rows
             if r.get("jenis_kendala") in ("LOKASI_KOSONG", "LOKASI_GAGAL_DIBACA")
+        }
+        seen_contact_incs = {
+            r.get("inc") for r in open_rows
+            if r.get("jenis_kendala") == "KONTAK_KOSONG"
         }
         extra_rows = []
         for inc, a in aktif_map.items():
@@ -1918,6 +1907,21 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                     "link_maps": it.get("url") or "-",
                     "status": "OPEN",
                 })
+            no_name, no_phone = _is_missing_contact(it)
+            if (no_name or no_phone) and inc not in seen_contact_incs:
+                extra_rows.append({
+                    "logged_at": a.get("received_at") or "",
+                    "ticket_date": norm_date(a.get("ticket_date", ""), "-"),
+                    "inc": inc,
+                    "jenis_kendala": "KONTAK_KOSONG",
+                    "detail": "Nama/nomor telepon kosong",
+                    "odp": it.get("odp") or "-",
+                    "nama": it.get("name") or "-",
+                    "telepon": it.get("phone") or "-",
+                    "layanan": it.get("layanan") or "-",
+                    "link_maps": it.get("url") or "-",
+                    "status": "OPEN",
+                })
 
         all_open = open_rows + extra_rows
         if not all_open:
@@ -1927,8 +1931,8 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         priority = {
             "LOKASI_KOSONG": 0,
             "LOKASI_GAGAL_DIBACA": 1,
-            "ALAMAT_TIDAK_DITEMUKAN": 2,
-            "KONTAK_KOSONG": 3,
+            "KONTAK_KOSONG": 2,
+            "ALAMAT_TIDAK_DITEMUKAN": 3,
             "FORMAT_TIKET_RUSAK": 4,
             "ERROR_LAINNYA": 5,
         }
@@ -1940,13 +1944,14 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             )
         )
 
-        paras = [f"⚠️ <b>Daftar Tiket Kendala OPEN ({len(all_open)} item)</b>"]
+        paras = [f"⚠️ <b>Tiket Kendala ({len(all_open)} tiket)</b>"]
         for n, d in enumerate(all_open, 1):
             inc = (d.get("inc") or "-").strip()
             jk = d.get("jenis_kendala") or "-"
-            det = d.get("detail") or "-"
             link = (d.get("link_maps") or "").strip()
             tap_inc = f"/{inc}" if inc != "-" and inc in aktif_map else inc
+            t_date = norm_date(d.get("ticket_date", ""), "-")
+            odp = d.get("odp") or "-"
 
             t_obj = {
                 "inc": inc,
@@ -1955,27 +1960,14 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 "layanan": d.get("layanan") or "-",
             }
             wa = wa_link(t_obj)
-            num_wa = norm_phone(t_obj["phone"])
+            wa_part = f' 💬 <a href="{e(wa)}">Chat WA</a>' if wa else ""
 
-            action_parts = []
+            line1 = f"{n}. ({e(t_date)}) <b>{e(tap_inc)}</b> | {e(t_obj['layanan'])} | {e(odp)} ⚠️ {e(jk)}"
+            line2 = f"👤 {e(t_obj['name'])} ({e(t_obj['phone'])}){wa_part}"
+
+            entry_lines = [line1, line2]
             if link and link != "-":
-                action_parts.append(f'🔗 <a href="{e(link)}">Cek Link Mentah</a>')
-            else:
-                action_parts.append("⚠️ Tanpa link lokasi")
-            if wa:
-                action_parts.append(f'💬 <a href="{e(wa)}">wa.me/{e(num_wa)}</a>')
-            else:
-                action_parts.append("⚠️ Nomor WA kosong")
-
-            entry_lines = [
-                f"{n}. <b>{e(tap_inc)}</b> | {e(d.get('odp') or '-')}",
-                f"   ⚠️ <b>{e(jk)}</b>: {e(det)}",
-                f"   📅 {e(norm_date(d.get('ticket_date', ''), '-'))} | Layanan: {e(t_obj['layanan'])}",
-                f"   👤 {e(t_obj['name'])} ({e(t_obj['phone'])})",
-                f"   {' | '.join(action_parts)}",
-            ]
-            if wa:
-                entry_lines.append(f"   📝 Template WA: <code>{e(wa_text(t_obj))}</code>")
+                entry_lines.append(f'📍 <a href="{e(link)}">Buka Maps</a>')
             paras.append("\n".join(entry_lines))
 
         await send_long(msg, "\n\n".join(paras), html_mode=True, reply_markup=MAIN_KB)
