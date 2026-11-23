@@ -1060,6 +1060,8 @@ def _format_ticket_entry(n, t, include_date=False):
     lines = [line1, line2]
     if murl and murl != "-":
         lines.append(f'📍 <a href="{e(murl)}">Buka Maps</a>')
+    else:
+        lines.append("📍:")
     return "\n".join(lines)
 
 
