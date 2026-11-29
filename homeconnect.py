@@ -74,7 +74,7 @@ TZ = ZoneInfo(env("TIMEZONE", "Asia/Jakarta"))
 ALLOWED = [int(x) for x in env("ALLOWED_USER_IDS").split(",") if x.strip()]
 PETUGAS_NAMA = env("PETUGAS_NAMA", "Jatmiko Satrio Wibowo")
 PETUGAS_NIK = env("PETUGAS_NIK")
-PERUSAHAAN = env("PERUSAHAAN", "Telkomsel Indihome")
+PERUSAHAAN = env("PERUSAHAAN", "TelkomAkses Telkom")
 CLOSE_KETERANGAN = env("CLOSE_KETERANGAN", "DONE DAN SCC")
 OSRM_URL = env("OSRM_URL", "https://router.project-osrm.org").rstrip("/")
 CLUSTER_MAX_M = float(env("CLUSTER_MAX_M", "2500"))
@@ -601,10 +601,10 @@ def wa_text(t):
     nama = PETUGAS_NAMA or "Jatmiko Satrio Wibowo"
     perusahaan = PERUSAHAAN or "Telkomsel Indihome"
     return (
-        f"Semangat pagi Bpk/Ibu {t['name']}, Untuk nomor layanan {t.get('layanan') or '-'} berikut. "
+        f"Selamat pagi Bpk/Ibu {t['name']}, Untuk nomor layanan {t.get('layanan') or '-'} berikut. "
         f"Perkenalkan saya {nama} dari {perusahaan}, saya dapat tugas untuk "
         f"pengecekan layanan WiFi dan pemetaan lokasi pelanggan ke rumah Bpk/Ibu hari ini dengan tiket "
-        f"{t['inc']}. Terimakasih"
+        f"{t['inc']}. Terimakasih🫡"
     )
 
 
