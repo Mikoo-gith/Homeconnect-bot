@@ -608,18 +608,22 @@ def wa_text(t):
     perusahaan = PERUSAHAAN or "Telkomsel Indihome"
     address = (t.get("address") or t.get("alamat") or "").strip()
     maps_link = (t.get("url") or t.get("link_maps") or "").strip()
-    location_detail = ""
-    if address and address not in ("-", "(alamat tidak ditemukan)"):
-        location_detail += f"\n\nAlamat tercatat: {address}"
+    location_detail = address if address and address not in ("-", "(alamat tidak ditemukan)") else "-"
     if maps_link and maps_link != "-":
         location_detail += f"\nLink Maps: {maps_link}"
     return (
-        f"Selamat pagi Bpk/Ibu {t['name']}, untuk nomor layanan {t.get('layanan') or '-'} berikut. "
-        f"Perkenalkan saya {nama} dari {perusahaan}. Saya mendapat tugas terkait tiket {t['inc']} "
-        "untuk pengecekan kecocokan lokasi dan layanan WiFi. Kegiatan ini gratis, tanpa biaya ataupun "
-        "penawaran produk. Apabila Bpk/Ibu berkenan, apakah kami dapat merencanakan kunjungan hari ini "
-        "atau besok? Mohon konfirmasi waktu serta lokasi yang sesuai."
-        f"{location_detail}\n\nTerima kasih."
+        "Selamat pagi Bpk/Ibu, kami mendapat tugas untuk pengecekan kecocokan lokasi dan layanan WiFi. "
+        "Kegiatan ini gratis, tanpa biaya ataupun penawaran produk. Apabila Bpk/Ibu berkenan, apakah "
+        "kami dapat merencanakan kunjungan hari ini atau besok? Mohon konfirmasi waktu serta lokasi yang sesuai."
+        "\n\nDetail:"
+        f"\nNAMA: {t.get('name') or '-'}"
+        f"\nCP: {t.get('phone') or '-'}"
+        f"\nLOKASI: {location_detail}"
+        f"\nNO. LAYANAN: {t.get('layanan') or '-'}"
+        f"\nTIKET: {t.get('inc') or '-'}"
+        f"\nPETUGAS: {nama}"
+        f"\nPERUSAHAAN: {perusahaan}"
+        "\n\nTerima kasih."
     )
 
 
