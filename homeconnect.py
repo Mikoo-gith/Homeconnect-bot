@@ -1067,7 +1067,7 @@ def _format_ticket_entry(n, t, include_date=False):
 
     prefix = mark_of(t)
     date_part = f"({e(t['ticket_date'])}) " if include_date else ""
-    line1 = f"{n}. {e(prefix)}{date_part}<b>{e(t['inc'])}</b> | {e(t.get('layanan') or '-')} | {e(t['odp'])}"
+    line1 = f"{n}. {e(prefix)}{date_part}<code>{e(t['inc'])}</code> | {e(t.get('layanan') or '-')} | {e(t['odp'])}"
 
     wa_part = f' 💬 <a href="{e(wa)}">Chat WA</a>' if wa else ""
     line2 = f"👤 {e(t['name'])} ({e(t['phone'])}){wa_part}"
