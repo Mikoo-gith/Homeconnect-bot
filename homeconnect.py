@@ -4,6 +4,7 @@ Jalankan: python homeconnect.py (konfigurasi di file .env atau Streamlit Secrets
 """
 import asyncio
 import html
+import io
 import json
 import logging
 import math
@@ -68,7 +69,11 @@ SHEET_ID = env("SHEET_ID")
 CREDS_FILE = env("GOOGLE_CREDS_FILE", "credentials.json")
 START_LINK = env("START_LINK")
 START_COORD = env("START_COORD")  # opsional: "lat,lng" (menggantikan START_LINK)
-MAX_TICKETS = int(env("MAX_TICKETS", "40"))
+# Batas batch dapat dinaikkan lewat .env. Default 100, sehingga >20 tiket dapat diproses.
+MAX_TICKETS = max(1, int(env("MAX_TICKETS", "100")))
+# Pesan teks Telegram tetap dibatasi 4096 karakter. Untuk satu kiriman yang lebih panjang,
+# kirim sebagai dokumen .txt (batas bot ini 1 MB).
+MAX_INPUT_CHARS = max(4096, int(env("MAX_INPUT_CHARS", "1048576")))
 STOPS_PER_LINK = min(int(env("STOPS_PER_LINK", "10")), 10)  # 9 waypoint + 1 tujuan
 TZ = ZoneInfo(env("TIMEZONE", "Asia/Jakarta"))
 ALLOWED = [int(x) for x in env("ALLOWED_USER_IDS").split(",") if x.strip()]
@@ -598,13 +603,23 @@ def norm_phone(p):
 
 
 def wa_text(t):
+    """Template WA yang transparan; kirim hanya kepada pelanggan dengan tiket/izin yang sah."""
     nama = PETUGAS_NAMA or "Jatmiko Satrio Wibowo"
     perusahaan = PERUSAHAAN or "Telkomsel Indihome"
+    address = (t.get("address") or t.get("alamat") or "").strip()
+    maps_link = (t.get("url") or t.get("link_maps") or "").strip()
+    location_detail = ""
+    if address and address not in ("-", "(alamat tidak ditemukan)"):
+        location_detail += f"\n\nAlamat tercatat: {address}"
+    if maps_link and maps_link != "-":
+        location_detail += f"\nLink Maps: {maps_link}"
     return (
-        f"Selamat pagi Bpk/Ibu {t['name']}, Untuk nomor layanan {t.get('layanan') or '-'} berikut. "
-        f"Perkenalkan saya {nama} dari {perusahaan}, saya dapat tugas untuk "
-        f"pengecekan layanan WiFi dan pemetaan lokasi pelanggan ke rumah Bpk/Ibu hari ini dengan tiket "
-        f"{t['inc']}. Terimakasih🫡"
+        f"Selamat pagi Bpk/Ibu {t['name']}, untuk nomor layanan {t.get('layanan') or '-'} berikut. "
+        f"Perkenalkan saya {nama} dari {perusahaan}. Saya mendapat tugas terkait tiket {t['inc']} "
+        "untuk pengecekan kecocokan lokasi dan layanan WiFi. Kegiatan ini gratis, tanpa biaya ataupun "
+        "penawaran produk. Apabila Bpk/Ibu berkenan, apakah kami dapat merencanakan kunjungan hari ini "
+        "atau besok? Mohon konfirmasi waktu serta lokasi yang sesuai."
+        f"{location_detail}\n\nTerima kasih."
     )
 
 
@@ -1551,6 +1566,18 @@ ADD_CONFIRM, ADD_WAIT, CLOSE_WAIT = range(3)
 INC_CMD_RE = r"(?i)^/INC\d+"
 
 
+def _split_plain_segment(text, limit):
+    """Potong teks biasa yang panjang tanpa mengirim bagian di atas batas Telegram."""
+    while len(text) > limit:
+        cut = max(text.rfind("\n", 0, limit), text.rfind(" ", 0, limit))
+        if cut <= 0:
+            cut = limit
+        yield text[:cut].rstrip()
+        text = text[cut:].lstrip()
+    if text:
+        yield text
+
+
 def split_text(text, limit=3900, html_mode=False, max_entities=80):
     def size(x):
         return len(html.unescape(re.sub(r"<[^>]+>", "", x))) if html_mode else len(x)
@@ -1561,6 +1588,7 @@ def split_text(text, limit=3900, html_mode=False, max_entities=80):
     def fits(x):
         return size(x) <= limit and ents(x) <= max_entities
 
+    # Laporan HTML dibangun per tiket/paragraf, jadi jangan memotong tag HTML di tengah.
     chunks, buf = [], ""
     for para in (p for p in text.split("\n\n") if p.strip()):
         cand = f"{buf}\n\n{para}" if buf else para
@@ -1574,6 +1602,11 @@ def split_text(text, limit=3900, html_mode=False, max_entities=80):
             buf = para
             continue
         for line in para.split("\n"):
+            if not fits(line):
+                if html_mode:
+                    raise ValueError("Satu baris laporan HTML melebihi batas Telegram")
+                chunks.extend(_split_plain_segment(line, limit))
+                continue
             cand = f"{buf}\n{line}" if buf else line
             if not fits(cand) and buf:
                 chunks.append(buf)
@@ -1609,6 +1642,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # ---- add tiket
 async def add_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["buf"] = []
+    ctx.user_data["raw_input_parts"] = []
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton("✅ Ya, lanjut", callback_data="add_yes"),
         InlineKeyboardButton("❌ Batal", callback_data="cancel"),
@@ -1621,22 +1655,49 @@ async def add_yes(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     await q.edit_message_text(
-        f"Paste tiketnya sekarang (maks. {MAX_TICKETS}).\n\n"
-        "Telegram membatasi 4096 karakter/pesan, jadi kirim bertahap jika banyak, "
-        "lalu tekan ✅ Proses."
+        f"Paste tiketnya sekarang (maks. {MAX_TICKETS} tiket).\n\n"
+        "Telegram membatasi pesan teks sampai 4096 karakter. Untuk satu input yang lebih panjang, "
+        "unggah sebagai dokumen .txt UTF-8 (maks. 1 MB), lalu tekan ✅ Proses."
     )
     return ADD_WAIT
 
 
-async def add_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+async def send_input_txt_backup(message, ctx, ticket_count):
+    """Kirim salinan .txt otomatis saat input berisi lebih dari 20 tiket."""
+    raw_parts = ctx.user_data.get("raw_input_parts", [])
+    if ticket_count <= 20 or not raw_parts or ctx.user_data.get("input_txt_ticket_count") == ticket_count:
+        return
+    content = "\n\n".join(raw_parts).encode("utf-8")
+    document = io.BytesIO(content)
+    document.name = "input_tiket_lebih_dari_20.txt"
+    await message.reply_document(
+        document=document,
+        filename=document.name,
+        caption=(
+            f"📄 Backup input {ticket_count} tiket. File .txt ini dibuat otomatis karena jumlah tiket "
+            "lebih dari 20; simpan atau teruskan kembali bila diperlukan."
+        ),
+    )
+    ctx.user_data["input_txt_ticket_count"] = ticket_count
+
+
+async def _add_ticket_text(message, ctx, text):
+    """Tambahkan tiket dari teks chat atau isi dokumen .txt ke buffer percakapan."""
+    if len(text) > MAX_INPUT_CHARS:
+        await message.reply_text(
+            f"Input terlalu besar ({len(text):,} karakter). Batas dokumen adalah {MAX_INPUT_CHARS:,} karakter."
+        )
+        return ADD_WAIT
+
     today = datetime.now(TZ).strftime("%d-%m-%Y")
-    tickets = parse_input(update.message.text, today)
+    tickets = parse_input(text, today)
     if not tickets:
-        await update.message.reply_text("Tiket tidak terbaca. Pastikan ada blok tiket (🏠 / INC...).")
+        await message.reply_text("Tiket tidak terbaca. Pastikan ada blok tiket (🏠 / INC...).")
         return ADD_WAIT
 
     buf = ctx.user_data.setdefault("buf", [])
-    seen = {t["inc"] for t in buf if t.get("inc") and t["inc"] != "-"}
+    ctx.user_data.setdefault("raw_input_parts", []).append(text)
+    seen = {t["inc"] for t in buf if t.get("inc") and t.get("inc") != "-"}
     added = 0
     for t in tickets:
         inc = t.get("inc") or "-"
@@ -1649,23 +1710,54 @@ async def add_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             seen.add(inc)
         added += 1
 
+    await send_input_txt_backup(message, ctx, len(buf))
     full = " Batas maksimal tercapai." if len(buf) >= MAX_TICKETS else ""
     kb = InlineKeyboardMarkup([[
         InlineKeyboardButton("✅ Proses", callback_data="add_process"),
         InlineKeyboardButton("❌ Batal", callback_data="cancel"),
     ]])
-    await update.message.reply_text(
+    await message.reply_text(
         f"Diterima {added} tiket (total {len(buf)}/{MAX_TICKETS}).{full}\n\n"
-        "Kirim lagi atau tekan Proses.",
+        "Kirim lagi, unggah file .txt untuk input di atas 4096 karakter, atau tekan Proses.",
         reply_markup=kb,
     )
     return ADD_WAIT
+
+
+async def add_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    return await _add_ticket_text(update.message, ctx, update.message.text or "")
+
+
+async def add_receive_document(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Terima .txt agar satu input dapat melewati batas 4096 karakter pesan Telegram."""
+    message = update.message
+    document = message.document
+    if not document:
+        return ADD_WAIT
+    if document.file_size and document.file_size > MAX_INPUT_CHARS:
+        await message.reply_text(
+            f"File terlalu besar ({document.file_size:,} byte). Batas file .txt adalah {MAX_INPUT_CHARS:,} byte."
+        )
+        return ADD_WAIT
+    try:
+        raw = await (await document.get_file()).download_as_bytearray()
+        text = bytes(raw).decode("utf-8-sig")
+    except UnicodeDecodeError:
+        await message.reply_text("File harus berformat .txt UTF-8.")
+        return ADD_WAIT
+    except Exception:
+        log.exception("Gagal membaca dokumen tiket")
+        await message.reply_text("File tiket gagal dibaca. Coba unggah ulang sebagai .txt.")
+        return ADD_WAIT
+    return await _add_ticket_text(message, ctx, text)
 
 
 async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     buf = ctx.user_data.pop("buf", [])
+    ctx.user_data.pop("raw_input_parts", None)
+    ctx.user_data.pop("input_txt_ticket_count", None)
     if not buf:
         await q.edit_message_text("Belum ada tiket. Gunakan /add_tiket lagi.")
         return ConversationHandler.END
@@ -1833,6 +1925,8 @@ async def close_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 # ---- batal
 async def cancel(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data.pop("buf", None)
+    ctx.user_data.pop("raw_input_parts", None)
+    ctx.user_data.pop("input_txt_ticket_count", None)
     await update.effective_message.reply_text("Dibatalkan.", reply_markup=MAIN_KB)
     return ConversationHandler.END
 
@@ -1841,6 +1935,8 @@ async def cancel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     q = update.callback_query
     await q.answer()
     ctx.user_data.pop("buf", None)
+    ctx.user_data.pop("raw_input_parts", None)
+    ctx.user_data.pop("input_txt_ticket_count", None)
     await q.edit_message_text("Dibatalkan.")
     return ConversationHandler.END
 
@@ -2021,6 +2117,7 @@ def _build_application():
                 CallbackQueryHandler(cancel_cb, pattern="^cancel$"),
             ],
             ADD_WAIT: [
+                MessageHandler(U & filters.Document.FileExtension("txt"), add_receive_document),
                 MessageHandler(non_menu_text, add_receive),
                 CallbackQueryHandler(add_process, pattern="^add_process$"),
                 CallbackQueryHandler(cancel_cb, pattern="^cancel$"),
