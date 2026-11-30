@@ -1144,6 +1144,13 @@ def build_report(items, start, dist_matrices=None, is_fallback=False):
     return blocks
 
 
+def format_inc_series(items):
+    """Format INC dalam code block agar mudah di-hold lalu disalin di Telegram."""
+    incs = [str(t.get("inc") or "").strip() for t in items]
+    incs = [inc for inc in incs if inc and inc != "-"]
+    return f"<code>{html.escape(chr(10).join(incs))}</code>" if incs else ""
+
+
 def build_aktif_report(items, start, dist_matrix=None, is_fallback=False):
     """Laporan gabungan seluruh tiket aktif: tiket tanpa lokasi paling atas, lalu rute per klaster."""
     e = html.escape
@@ -1169,6 +1176,9 @@ def build_aktif_report(items, start, dist_matrix=None, is_fallback=False):
     if is_fallback and located:
         head_lines.append("⚠️ jarak estimasi (OSRM gagal)")
     paras = ["\n".join(head_lines)]
+    inc_series = format_inc_series(no_loc + routed_all)
+    if inc_series:
+        paras.append("📋 <b>Deret INC aktif — tahan untuk salin:</b>\n" + inc_series)
 
     num = 1
     for t in no_loc:
