@@ -1035,9 +1035,9 @@ def gmaps_links(start, order, offset=0):
 def mark_of(t):
     s = t.get("status")
     if s == "BARU":
-        return "🆕 BARU "
+        return "BARU "
     if s == "LAMA":
-        return f"♻️ LAMA (sejak {t['since']}) "
+        return f"LAMA (sejak {t['since']}) "
     return ""
 
 
@@ -1073,14 +1073,14 @@ def _format_ticket_entry(n, t, include_date=False):
     date_part = f"({e(t['ticket_date'])}) " if include_date else ""
     line1 = f"{n}. {e(prefix)}{date_part}<code>{e(t['inc'])}</code> | {e(t.get('layanan') or '-')} | {e(t['odp'])}"
 
-    wa_part = f' 💬 <a href="{e(wa)}">Chat WA</a>' if wa else ""
-    line2 = f"👤 {e(t['name'])} ({e(t['phone'])}){wa_part}"
+    wa_part = f' <a href="{e(wa)}">Chat WA</a>' if wa else ""
+    line2 = f"{e(t['name'])} ({e(t['phone'])}){wa_part}"
 
     lines = [line1, line2]
     if murl and murl != "-":
-        lines.append(f'📍 <a href="{e(murl)}">Buka Maps</a>')
+        lines.append(f'<a href="{e(murl)}">Buka Maps</a>')
     else:
-        lines.append("📍:")
+        lines.append("Lokasi: -")
     return "\n".join(lines)
 
 
@@ -1111,12 +1111,12 @@ def build_report(items, start, dist_matrices=None, is_fallback=False):
         dist_label = "(estimasi)" if is_fallback else "(jarak tempuh)"
 
         head_lines = [
-            f"📅 <b>{e(d)}</b> | {e(g[0]['jenis'])}",
+            f"<b>{e(d)}</b> | {e(g[0]['jenis'])}",
             f"SA: {e(g[0]['sa'])} | PIC: {e(g[0]['pic'])}",
             f"Total {total_count} tiket | ±{total_km:.1f} km {dist_label}",
         ]
         if is_fallback and located:
-            head_lines.append("⚠️ jarak estimasi (OSRM gagal)")
+            head_lines.append("jarak estimasi (OSRM gagal)")
         paras = ["\n".join(head_lines)]
 
         num = 1
@@ -1132,14 +1132,14 @@ def build_report(items, start, dist_matrices=None, is_fallback=False):
                 cur_idx = pts_map[id(t)]
                 cl_m += dist[prev_idx][cur_idx]
                 prev_idx = cur_idx
-            paras.append(f"📍 <b>Klaster {c_idx} - {len(cl)} tiket - ±{cl_m / 1000.0:.1f} km</b>")
+            paras.append(f"<b>Klaster {c_idx} - {len(cl)} tiket - ±{cl_m / 1000.0:.1f} km</b>")
             for t in cl:
                 t["is_far"] = t["inc"] in far_incs
                 paras.append(_format_ticket_entry(num, t, include_date=False))
                 num += 1
 
         if routed_all:
-            route = ["🗺️ <b>Rute sekali jalan</b> (mulai dari titik awal):"]
+            route = ["<b>Rute sekali jalan</b>:"]
             for a_, b_, u in gmaps_links(start, routed_all, offset=len(no_loc)):
                 route.append(f'• <a href="{e(u)}">Stop {a_}-{b_}</a>')
             paras.append("\n".join(route))
@@ -1174,15 +1174,15 @@ def build_aktif_report(items, start, dist_matrix=None, is_fallback=False):
 
     info_far = f" ({len(main_order)} berdekatan, {len(far_order)} jauh)" if far_order else ""
     head_lines = [
-        f"📋 <b>Rute Tiket Aktif</b>{e(info_far)}",
+        f"<b>Rute Tiket Aktif</b>{e(info_far)}",
         f"Total {total_count} tiket | ±{total_km:.1f} km {dist_label}",
     ]
     if is_fallback and located:
-        head_lines.append("⚠️ jarak estimasi (OSRM gagal)")
+        head_lines.append("jarak estimasi (OSRM gagal)")
     paras = ["\n".join(head_lines)]
     inc_series = format_inc_series(no_loc + routed_all)
     if inc_series:
-        paras.append("📋 <b>Deret INC aktif — tahan untuk salin:</b>\n" + inc_series)
+        paras.append(inc_series)
 
     num = 1
     for t in no_loc:
@@ -1197,14 +1197,14 @@ def build_aktif_report(items, start, dist_matrix=None, is_fallback=False):
             cur_idx = pts_map[id(t)]
             cl_m += dist_matrix[prev_idx][cur_idx]
             prev_idx = cur_idx
-        paras.append(f"📍 <b>Klaster {c_idx} - {len(cl)} tiket - ±{cl_m / 1000.0:.1f} km</b>")
+        paras.append(f"<b>Klaster {c_idx} - {len(cl)} tiket - ±{cl_m / 1000.0:.1f} km</b>")
         for t in cl:
             t["is_far"] = t["inc"] in far_incs
             paras.append(_format_ticket_entry(num, t, include_date=True))
             num += 1
 
     if routed_all:
-        route = ["🗺️ <b>Rute sekali jalan</b> (mulai dari titik awal):"]
+        route = ["<b>Rute sekali jalan</b>:"]
         for a_, b_, u in gmaps_links(start, routed_all, offset=len(no_loc)):
             route.append(f'• <a href="{e(u)}">Stop {a_}-{b_}</a>')
         paras.append("\n".join(route))
@@ -1566,10 +1566,10 @@ async def process(tickets):
 
 
 # ================================================================ Telegram UI
-MENU_ADD = "➕ Add Tiket"
-MENU_CLOSE = "✅ Close Ticket"
-MENU_AKTIF = "📋 Tiket Aktif"
-MENU_KENDALA = "⚠️ Kendala"
+MENU_ADD = "Add Tiket"
+MENU_CLOSE = "Close Ticket"
+MENU_AKTIF = "Tiket Aktif"
+MENU_KENDALA = "Kendala"
 MENU_RE = "^(" + "|".join(re.escape(x) for x in (MENU_ADD, MENU_CLOSE, MENU_AKTIF, MENU_KENDALA)) + ")$"
 MAIN_KB = ReplyKeyboardMarkup(
     [[MENU_ADD, MENU_CLOSE], [MENU_AKTIF, MENU_KENDALA]],
@@ -1644,7 +1644,7 @@ async def send_long(msg, text, html_mode=False, **kw):
 
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
-        "🤖 Bot Tiket Home Survey\n\n"
+        "Bot Tiket Home Survey\n\n"
         "/add_tiket - input tiket baru\n"
         "/aktif - daftar tiket aktif + rute\n"
         "/kendala - daftar tiket kendala lokasi/data\n"
@@ -1658,8 +1658,8 @@ async def add_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["buf"] = []
     ctx.user_data["raw_input_parts"] = []
     kb = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Ya, lanjut", callback_data="add_yes"),
-        InlineKeyboardButton("❌ Batal", callback_data="cancel"),
+        InlineKeyboardButton("Ya, lanjut", callback_data="add_yes"),
+        InlineKeyboardButton("Batal", callback_data="cancel"),
     ]])
     await update.message.reply_text(f"Input tiket baru (maks. {MAX_TICKETS} tiket). Lanjutkan?", reply_markup=kb)
     return ADD_CONFIRM
@@ -1671,7 +1671,7 @@ async def add_yes(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await q.edit_message_text(
         f"Paste tiketnya sekarang (maks. {MAX_TICKETS} tiket).\n\n"
         "Telegram membatasi pesan teks sampai 4096 karakter. Untuk satu input yang lebih panjang, "
-        "unggah sebagai dokumen .txt UTF-8 (maks. 1 MB), lalu tekan ✅ Proses."
+        "unggah sebagai dokumen .txt UTF-8 (maks. 1 MB), lalu tekan Proses."
     )
     return ADD_WAIT
 
@@ -1688,7 +1688,7 @@ async def send_input_txt_backup(message, ctx, ticket_count):
         document=document,
         filename=document.name,
         caption=(
-            f"📄 Backup input {ticket_count} tiket. File .txt ini dibuat otomatis karena jumlah tiket "
+            f"Backup input {ticket_count} tiket. File .txt ini dibuat otomatis karena jumlah tiket "
             "lebih dari 20; simpan atau teruskan kembali bila diperlukan."
         ),
     )
@@ -1706,7 +1706,7 @@ async def _add_ticket_text(message, ctx, text):
     today = datetime.now(TZ).strftime("%d-%m-%Y")
     tickets = parse_input(text, today)
     if not tickets:
-        await message.reply_text("Tiket tidak terbaca. Pastikan ada blok tiket (🏠 / INC...).")
+        await message.reply_text("Tiket tidak terbaca. Pastikan ada blok tiket (INC...).")
         return ADD_WAIT
 
     buf = ctx.user_data.setdefault("buf", [])
@@ -1727,8 +1727,8 @@ async def _add_ticket_text(message, ctx, text):
     await send_input_txt_backup(message, ctx, len(buf))
     full = " Batas maksimal tercapai." if len(buf) >= MAX_TICKETS else ""
     kb = InlineKeyboardMarkup([[
-        InlineKeyboardButton("✅ Proses", callback_data="add_process"),
-        InlineKeyboardButton("❌ Batal", callback_data="cancel"),
+        InlineKeyboardButton("Proses", callback_data="add_process"),
+        InlineKeyboardButton("Batal", callback_data="cancel"),
     ]])
     await message.reply_text(
         f"Diterima {added} tiket (total {len(buf)}/{MAX_TICKETS}).{full}\n\n"
@@ -1775,23 +1775,23 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     if not buf:
         await q.edit_message_text("Belum ada tiket. Gunakan /add_tiket lagi.")
         return ConversationHandler.END
-    await q.edit_message_text(f"⏳ Memproses {len(buf)} tiket (pencarian alamat & rute OSRM)...")
+    await q.edit_message_text(f"Memproses {len(buf)} tiket (pencarian alamat & rute OSRM)...")
     try:
         blocks, items, skipped, failed, open_kendala = await process(buf)
     except Exception as e:
         log.exception("process gagal")
-        await q.message.reply_text(f"❌ Error: {e}", reply_markup=MAIN_KB)
+        await q.message.reply_text(f"Error: {e}", reply_markup=MAIN_KB)
         return ConversationHandler.END
 
     n_baru = sum(t["status"] == "BARU" for t in items)
     n_lama = sum(t["status"] == "LAMA" for t in items)
     n_noloc = sum(t.get("coord") is None for t in items)
     await q.message.reply_text(
-        "✅ Selesai diproses\n\n"
-        f"🆕 Baru: {n_baru} | ♻️ Sudah aktif (duplikat diabaikan): {n_lama}\n"
-        f"❓ Tanpa lokasi (di urutan atas): {n_noloc}\n"
-        f"⚠️ Kendala dicatat: {len(open_kendala)} (cek /kendala)\n"
-        f"⛔ Sudah selesai (dilewati): {len(skipped)}"
+        "Selesai diproses\n\n"
+        f"Baru: {n_baru} | Sudah aktif (duplikat diabaikan): {n_lama}\n"
+        f"Tanpa lokasi (di urutan atas): {n_noloc}\n"
+        f"Kendala dicatat: {len(open_kendala)} (cek /kendala)\n"
+        f"Sudah selesai (dilewati): {len(skipped)}"
     )
     for b in blocks:
         await send_long(q.message, b, html_mode=True)
@@ -1799,16 +1799,16 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     extra = []
     if skipped:
         extra.append("\n".join(
-            ["⛔ Sudah pernah selesai (tidak diproses):"] + [f"- {t['inc']}" for t in skipped]
+            ["Sudah pernah selesai (tidak diproses):"] + [f"- {t['inc']}" for t in skipped]
         ))
     if failed:
         extra.append("\n".join(
-            ["❓ Tiket tanpa koordinat (sudah ditaruh paling atas & masuk /kendala):"]
+            ["Tiket tanpa koordinat (sudah ditaruh paling atas & masuk /kendala):"]
             + [f"- {t['inc']} | {t['name']} ({t['phone']})" for t in failed]
         ))
     if open_kendala:
         extra.append("\n".join(
-            ["⚠️ Rincian kendala OPEN (ketik /kendala untuk daftar lengkap):"]
+            ["Rincian kendala OPEN (ketik /kendala untuk daftar lengkap):"]
             + [f"- {k['inc']} [{k['jenis_kendala']}]: {k['detail']}" for k in open_kendala]
         ))
     if extra:
@@ -1823,16 +1823,16 @@ def _format_close_list(order):
     parts = []
     for n, t in enumerate(order, 1):
         wa = wa_link(t)
-        wa_part = f' 💬 <a href="{e(wa)}">Chat WA</a>' if wa else ""
+        wa_part = f' <a href="{e(wa)}">Chat WA</a>' if wa else ""
         lines = [
             f"{n}. ({e(t['ticket_date'])}) /{e(t['inc'].strip())} | {e(t.get('layanan') or '-')} | {e(t['odp'])}",
-            f"👤 {e(t['name'])} ({e(t['phone'])}){wa_part}",
+            f"{e(t['name'])} ({e(t['phone'])}){wa_part}",
         ]
         murl = (t.get("url") or "").strip()
         if murl and murl != "-":
-            lines.append(f'📍 <a href="{e(murl)}">Buka Maps</a>')
+            lines.append(f'<a href="{e(murl)}">Buka Maps</a>')
         else:
-            lines.append("📍:")
+            lines.append("Lokasi: -")
         parts.append("\n".join(lines))
     return "\n\n".join(parts)
 
@@ -1842,7 +1842,7 @@ async def close_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         aktif = await asyncio.to_thread(store.load_aktif)
     except Exception as e:
         log.exception("load aktif gagal")
-        await update.message.reply_text(f"❌ Error: {e}", reply_markup=MAIN_KB)
+        await update.message.reply_text(f"Error: {e}", reply_markup=MAIN_KB)
         return ConversationHandler.END
     if not aktif:
         await update.message.reply_text("Tidak ada tiket aktif.", reply_markup=MAIN_KB)
@@ -1857,7 +1857,7 @@ async def close_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         log.exception("gagal mengurutkan daftar close_ticket, fallback tanggal")
 
     await update.message.reply_text(
-        f"📋 {len(aktif)} tiket aktif (tanpa lokasi paling atas, dilanjut rute OSRM)\n\n"
+        f"{len(aktif)} tiket aktif (tanpa lokasi paling atas, dilanjut rute OSRM)\n\n"
         "Tap INC berwarna biru untuk menutup tiket, atau ketik nomor INC manual "
         "(boleh banyak).\n\nBatal: /cancel"
     )
@@ -1870,9 +1870,9 @@ async def close_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             groups.setdefault(d, []).append(a)
         parts = []
         for d in sorted(groups, key=date_key):
-            parts.append(f"📅 {d}")
+            parts.append(f"{d}")
             for a in groups[d]:
-                parts.append(f"/{a['inc'].strip()}\n👤 {a['nama'] or '-'} | {a['odp'] or '-'}")
+                parts.append(f"/{a['inc'].strip()}\n{a['nama'] or '-'} | {a['odp'] or '-'}")
         await send_long(update.message, "\n\n".join(parts))
     return CLOSE_WAIT
 
@@ -1916,18 +1916,18 @@ async def close_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 next_order = await get_ordered_aktif_items(sisa_aktif, start, client=client)
     except Exception as e:
         log.exception("close gagal")
-        await update.message.reply_text(f"❌ Error: {e}", reply_markup=MAIN_KB)
+        await update.message.reply_text(f"Error: {e}", reply_markup=MAIN_KB)
         return ConversationHandler.END
 
     status = []
     if found:
-        msg_done = f"✅ {', '.join(d['inc'] for d in found)} dipindah ke tab Selesai.\nSisa tiket aktif: {len(sisa_aktif)}"
+        msg_done = f"{', '.join(d['inc'] for d in found)} dipindah ke tab Selesai.\nSisa tiket aktif: {len(sisa_aktif)}"
         if next_order:
             nxt = next_order[0]
-            msg_done += f"\n\n➡️ Lanjut #1 berikutnya: /{nxt['inc']} — {nxt['name']}"
+            msg_done += f"\n\nLanjut #1 berikutnya: /{nxt['inc']} — {nxt['name']}"
         status.append(msg_done)
     if missing:
-        status.append("⚠️ Tidak ada di tiket aktif: " + ", ".join(missing))
+        status.append("Tidak ada di tiket aktif: " + ", ".join(missing))
     await update.message.reply_text("\n\n".join(status), reply_markup=MAIN_KB)
 
     for d in found:
@@ -1968,7 +1968,7 @@ async def show_aktif(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             it = row_to_item(a)
             it["status"] = "AKTIF"
             items.append(it)
-        await msg.reply_text(f"📋 {len(items)} tiket aktif:", reply_markup=MAIN_KB)
+        await msg.reply_text(f"{len(items)} tiket aktif:", reply_markup=MAIN_KB)
         async with httpx.AsyncClient(headers=UA) as client:
             start = await get_start(client)
             located = [t for t in items if t.get("coord") is not None]
@@ -1984,7 +1984,7 @@ async def show_aktif(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         )
     except Exception as e:
         log.exception("aktif gagal")
-        await msg.reply_text(f"❌ Error /aktif: {e}", reply_markup=MAIN_KB)
+        await msg.reply_text(f"Error /aktif: {e}", reply_markup=MAIN_KB)
 
 
 # ---- kendala
@@ -2039,7 +2039,7 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
         all_open = open_rows + extra_rows
         if not all_open:
-            await msg.reply_text("✅ Tidak ada tiket kendala (OPEN) saat ini.", reply_markup=MAIN_KB)
+            await msg.reply_text("Tidak ada tiket kendala (OPEN) saat ini.", reply_markup=MAIN_KB)
             return
 
         priority = {
@@ -2058,7 +2058,7 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             )
         )
 
-        paras = [f"⚠️ <b>Tiket Kendala ({len(all_open)} tiket)</b>"]
+        paras = [f"<b>Tiket Kendala ({len(all_open)} tiket)</b>"]
         for n, d in enumerate(all_open, 1):
             inc = (d.get("inc") or "-").strip()
             jk = d.get("jenis_kendala") or "-"
@@ -2074,29 +2074,29 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 "layanan": d.get("layanan") or "-",
             }
             wa = wa_link(t_obj)
-            wa_part = f' 💬 <a href="{e(wa)}">Chat WA</a>' if wa else ""
+            wa_part = f' <a href="{e(wa)}">Chat WA</a>' if wa else ""
 
-            line1 = f"{n}. ({e(t_date)}) <b>{e(tap_inc)}</b> | {e(t_obj['layanan'])} | {e(odp)} ⚠️ {e(jk)}"
-            line2 = f"👤 {e(t_obj['name'])} ({e(t_obj['phone'])}){wa_part}"
+            line1 = f"{n}. ({e(t_date)}) <b>{e(tap_inc)}</b> | {e(t_obj['layanan'])} | {e(odp)} | {e(jk)}"
+            line2 = f"{e(t_obj['name'])} ({e(t_obj['phone'])}){wa_part}"
 
             entry_lines = [line1, line2]
             if link and link != "-":
-                entry_lines.append(f'📍 <a href="{e(link)}">Buka Maps</a>')
+                entry_lines.append(f'<a href="{e(link)}">Buka Maps</a>')
             else:
-                entry_lines.append("📍:")
+                entry_lines.append("Lokasi: -")
             paras.append("\n".join(entry_lines))
 
         await send_long(msg, "\n\n".join(paras), html_mode=True, reply_markup=MAIN_KB)
     except Exception as err:
         log.exception("kendala gagal")
-        await msg.reply_text(f"❌ Error /kendala: {err}", reply_markup=MAIN_KB)
+        await msg.reply_text(f"Error /kendala: {err}", reply_markup=MAIN_KB)
 
 
 async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
     log.error("Unhandled error", exc_info=ctx.error)
     if isinstance(update, Update) and update.effective_message:
         try:
-            await update.effective_message.reply_text(f"❌ Error: {ctx.error}")
+            await update.effective_message.reply_text(f"Error: {ctx.error}")
         except Exception:
             pass
 
@@ -2185,8 +2185,8 @@ if __name__ == "__main__":
             return t
 
         _start_bot_daemon()
-        st.set_page_config(page_title="Homeconnect Bot", page_icon="🤖")
-        st.title("🤖 Homeconnect Telegram Bot")
+        st.set_page_config(page_title="Homeconnect Bot")
+        st.title("Homeconnect Telegram Bot")
         st.success("Status: Aktif & berjalan di latar belakang.")
     else:
         main()
