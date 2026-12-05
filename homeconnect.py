@@ -21,7 +21,8 @@ import httpx
 from dotenv import load_dotenv
 from gspread.utils import rowcol_to_a1
 from telegram import (
-    BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, ReplyKeyboardMarkup, Update,
+    BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton,
+    ReplyKeyboardMarkup, Update,
 )
 from telegram.constants import ParseMode
 from telegram.ext import (
@@ -604,26 +605,32 @@ def norm_phone(p):
 
 def wa_text(t):
     """Template WA yang transparan; kirim hanya kepada pelanggan dengan tiket/izin yang sah."""
-    nama = PETUGAS_NAMA or "Jatmiko Satrio Wibowo"
-    perusahaan = PERUSAHAAN or "Telkomsel Indihome"
-    address = (t.get("address") or t.get("alamat") or "").strip()
-    maps_link = (t.get("url") or t.get("link_maps") or "").strip()
-    location_detail = address if address and address not in ("-", "(alamat tidak ditemukan)") else "-"
-    if maps_link and maps_link != "-":
-        location_detail += f"\nLink Maps: {maps_link}"
+    nama_pelanggan = (t.get("name") or "").strip()
+    sapaan = (
+        f"Halo Bapak/Ibu {nama_pelanggan}, semoga dalam keadaan baik."
+        if nama_pelanggan and nama_pelanggan != "-"
+        else "Halo Bapak/Ibu, semoga dalam keadaan baik."
+    )
+    inc = (t.get("inc") or "-").strip()
+    layanan = (t.get("layanan") or "-").strip()
+    maps_link = (t.get("url") or t.get("link_maps") or "").strip() or "-"
     return (
-        "Selamat pagi Bpk/Ibu, kami mendapat tugas untuk pengecekan kecocokan lokasi dan layanan WiFi. "
-        "Kegiatan ini gratis, tanpa biaya ataupun penawaran produk. Apabila Bpk/Ibu berkenan, apakah "
-        "kami dapat merencanakan kunjungan hari ini atau besok? Mohon konfirmasi waktu serta lokasi yang sesuai."
-        "\n\nDetail:"
-        f"\nNAMA: {t.get('name') or '-'}"
-        f"\nCP: {t.get('phone') or '-'}"
-        f"\nLOKASI: {location_detail}"
-        f"\nNO. LAYANAN: {t.get('layanan') or '-'}"
-        f"\nTIKET: {t.get('inc') or '-'}"
-        f"\nPETUGAS: {nama}"
-        f"\nPERUSAHAAN: {perusahaan}"
-        "\n\nTerima kasih."
+        f"{sapaan}\n\n"
+        f"Perkenalkan, saya Jatmiko, teknisi dari PT Telkom Akses (IndiHome). "
+        f"Menginformasikan bahwa tiket {inc} dengan nomor layanan {layanan} terdaftar untuk kegiatan Home Survey, "
+        "yaitu pengecekan dan pencocokan data alamat serta titik pemasangan layanan di rumah Bapak/Ibu. "
+        "Kegiatan ini GRATIS, tanpa biaya dan tanpa penawaran produk.\n\n"
+        "📌 Data yang perlu dikonfirmasi:\n"
+        f"• Nama terdaftar: {nama_pelanggan or '-'}\n"
+        f"• Nomor layanan: {layanan}\n"
+        f"• Titik lokasi (pin Maps): {maps_link}\n\n"
+        "📷 Supaya lebih cepat dan Bapak/Ibu tidak perlu menunggu petugas datang, cukup bantu kirim dua foto lewat WhatsApp ini: "
+        "tampak depan rumah/lokasi, dan bagian belakang modem tempat label SN terpasang. "
+        "Dua foto itu sudah cukup untuk mencocokkan data kami.\n\n"
+        "Kalau lebih nyaman didampingi langsung, petugas tetap bisa mampir hari ini atau besok — silakan pilih yang paling praktis bagi Bapak/Ibu.\n\n"
+        "Apakah data di atas sudah benar? Jika ada yang salah, mohon bantuannya untuk menginformasikan alamat terpasang yang benar.\n\n"
+        "Petugas kami datang dengan seragam Telkom/IndiHome dan membawa identitas resmi. "
+        "Informasi ini dapat diverifikasi melalui Call Center resmi Telkom di 188. Terima kasih."
     )
 
 
@@ -1064,14 +1071,15 @@ def _route_km_from_matrix(start, order, pts_map, dist):
     return total_m / 1000.0
 
 
-def _format_ticket_entry(n, t, include_date=False):
+def _format_ticket_entry(n, t, include_date=False, include_number=True):
     e = html.escape
     wa = wa_link(t)
     murl = (t.get("url") or "").strip()
 
     prefix = mark_of(t)
+    num_part = f"{n}. " if include_number else ""
     date_part = f"({e(t['ticket_date'])}) " if include_date else ""
-    line1 = f"{n}. {e(prefix)}{date_part}<code>{e(t['inc'])}</code> | {e(t.get('layanan') or '-')} | {e(t['odp'])}"
+    line1 = f"{num_part}{e(prefix)}{date_part}<code>{e(t['inc'])}</code> | {e(t.get('layanan') or '-')} | {e(t['odp'])}"
 
     wa_part = f' <a href="{e(wa)}">Chat WA</a>' if wa else ""
     line2 = f"{e(t['name'])} ({e(t['phone'])}){wa_part}"
@@ -1156,60 +1164,26 @@ def format_inc_series(items):
 
 
 def build_aktif_report(items, start, dist_matrix=None, is_fallback=False):
-    """Laporan gabungan seluruh tiket aktif: tiket tanpa lokasi paling atas, lalu rute per klaster."""
-    e = html.escape
+    """Daftar tiket aktif diurutkan dari terdekat ke start tanpa teks tambahan."""
     no_loc = sorted([t for t in items if t.get("coord") is None], key=_no_loc_sort_key)
     located = [t for t in items if t.get("coord") is not None]
 
-    if located and dist_matrix is None:
-        dist_matrix = fallback_matrix([start] + [t["coord"] for t in located])
-    pts_map = {id(t): i + 1 for i, t in enumerate(located)}
+    if located:
+        if dist_matrix is None:
+            dist_matrix = fallback_matrix([start] + [t["coord"] for t in located])
+        located_indexed = list(enumerate(located))
+        located_indexed.sort(
+            key=lambda pair: (dist_matrix[0][pair[0] + 1], hav(start, pair[1]["coord"]))
+        )
+        ordered_located = [pair[1] for pair in located_indexed]
+    else:
+        ordered_located = []
 
-    main_order, far_order, clusters_meta = route_with_clusters(start, located, dist_matrix=dist_matrix)
-    far_incs = {t["inc"] for t in far_order}
-    routed_all = main_order + far_order
-    total_count = len(no_loc) + len(routed_all)
-    total_km = _route_km_from_matrix(start, routed_all, pts_map, dist_matrix) if routed_all else 0.0
-    dist_label = "(estimasi)" if is_fallback else "(jarak tempuh)"
-
-    info_far = f" ({len(main_order)} berdekatan, {len(far_order)} jauh)" if far_order else ""
-    head_lines = [
-        f"<b>Rute Tiket Aktif</b>{e(info_far)}",
-        f"Total {total_count} tiket | ±{total_km:.1f} km {dist_label}",
-    ]
-    if is_fallback and located:
-        head_lines.append("jarak estimasi (OSRM gagal)")
-    paras = ["\n".join(head_lines)]
-    inc_series = format_inc_series(no_loc + routed_all)
-    if inc_series:
-        paras.append(inc_series)
-
-    num = 1
-    for t in no_loc:
-        t["is_far"] = False
-        paras.append(_format_ticket_entry(num, t, include_date=True))
-        num += 1
-
-    prev_idx = 0
-    for c_idx, cl in enumerate(clusters_meta, 1):
-        cl_m = 0.0
-        for t in cl:
-            cur_idx = pts_map[id(t)]
-            cl_m += dist_matrix[prev_idx][cur_idx]
-            prev_idx = cur_idx
-        paras.append(f"<b>Klaster {c_idx} - {len(cl)} tiket - ±{cl_m / 1000.0:.1f} km</b>")
-        for t in cl:
-            t["is_far"] = t["inc"] in far_incs
-            paras.append(_format_ticket_entry(num, t, include_date=True))
-            num += 1
-
-    if routed_all:
-        route = ["<b>Rute sekali jalan</b>:"]
-        for a_, b_, u in gmaps_links(start, routed_all, offset=len(no_loc)):
-            route.append(f'• <a href="{e(u)}">Stop {a_}-{b_}</a>')
-        paras.append("\n".join(route))
-
-    return "\n\n".join(paras)
+    ordered = ordered_located + no_loc
+    return "\n\n".join(
+        _format_ticket_entry(i, t, include_date=True, include_number=False)
+        for i, t in enumerate(ordered, 1)
+    )
 
 
 # ================================================================ konversi data sheet
@@ -1572,8 +1546,16 @@ MENU_AKTIF = "Tiket Aktif"
 MENU_KENDALA = "Kendala"
 MENU_RE = "^(" + "|".join(re.escape(x) for x in (MENU_ADD, MENU_CLOSE, MENU_AKTIF, MENU_KENDALA)) + ")$"
 MAIN_KB = ReplyKeyboardMarkup(
-    [[MENU_ADD, MENU_CLOSE], [MENU_AKTIF, MENU_KENDALA]],
+    [
+        [MENU_ADD, MENU_CLOSE],
+        [KeyboardButton(MENU_AKTIF, request_location=True), MENU_KENDALA],
+    ],
     resize_keyboard=True,
+)
+LOC_KB = ReplyKeyboardMarkup(
+    [[KeyboardButton("Kirim Lokasi Saat Ini", request_location=True)], ["Batal"]],
+    resize_keyboard=True,
+    one_time_keyboard=True,
 )
 U = filters.User(user_id=ALLOWED)
 ADD_CONFIRM, ADD_WAIT, CLOSE_WAIT = range(3)
@@ -1957,7 +1939,19 @@ async def cancel_cb(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 # ---- tiket aktif
 async def show_aktif(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    await update.effective_message.reply_text(
+        "Aktifkan dan kirim lokasi saat ini:",
+        reply_markup=LOC_KB,
+    )
+
+
+async def show_aktif_by_location(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     msg = update.effective_message
+    loc = msg.location if msg else None
+    if not loc:
+        await msg.reply_text("Lokasi tidak terbaca. Aktifkan lokasi lalu coba lagi.", reply_markup=MAIN_KB)
+        return
+    start = (loc.latitude, loc.longitude)
     try:
         aktif = await asyncio.to_thread(store.load_aktif)
         if not aktif:
@@ -1968,12 +1962,10 @@ async def show_aktif(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             it = row_to_item(a)
             it["status"] = "AKTIF"
             items.append(it)
-        await msg.reply_text(f"{len(items)} tiket aktif:", reply_markup=MAIN_KB)
-        async with httpx.AsyncClient(headers=UA) as client:
-            start = await get_start(client)
-            located = [t for t in items if t.get("coord") is not None]
-            dm, fb = None, False
-            if located:
+        located = [t for t in items if t.get("coord") is not None]
+        dm, fb = None, False
+        if located:
+            async with httpx.AsyncClient(headers=UA) as client:
                 pts = [start] + [t["coord"] for t in located]
                 dm, fb = await road_matrix(client, pts)
         await send_long(
@@ -2072,6 +2064,7 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                 "name": d.get("nama") or "-",
                 "phone": d.get("telepon") or "-",
                 "layanan": d.get("layanan") or "-",
+                "url": link,
             }
             wa = wa_link(t_obj)
             wa_part = f' <a href="{e(wa)}">Chat WA</a>' if wa else ""
@@ -2149,6 +2142,8 @@ def _build_application():
     app.add_handler(CommandHandler("start", cmd_start, filters=U))
     app.add_handler(CommandHandler("aktif", show_aktif, filters=U))
     app.add_handler(MessageHandler(U & filters.Regex(f"^{re.escape(MENU_AKTIF)}$"), show_aktif))
+    app.add_handler(MessageHandler(U & filters.LOCATION, show_aktif_by_location))
+    app.add_handler(MessageHandler(U & filters.Regex("^Batal$"), cancel))
     app.add_handler(CommandHandler("kendala", show_kendala, filters=U))
     app.add_handler(MessageHandler(U & filters.Regex(f"^{re.escape(MENU_KENDALA)}$"), show_kendala))
     app.add_error_handler(on_error)
