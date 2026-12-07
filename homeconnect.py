@@ -603,6 +603,19 @@ def norm_phone(p):
     return d
 
 
+def _short_maps_link(t):
+    """Kembalikan link Maps pendek (koordinat) agar URL wa.me tidak melebihi batas & terpotong."""
+    raw = (t.get("url") or t.get("link_maps") or "").strip()
+    coord = t.get("coord")
+    if coord is None:
+        coord = extract_coord(raw)
+    if coord:
+        return f"https://www.google.com/maps?q={coord[0]:.6f},{coord[1]:.6f}"
+    if not raw or raw == "-":
+        return "-"
+    return raw
+
+
 def wa_text(t):
     """Template WA yang transparan; kirim hanya kepada pelanggan dengan tiket/izin yang sah."""
     nama_pelanggan = (t.get("name") or "").strip()
@@ -613,7 +626,7 @@ def wa_text(t):
     )
     inc = (t.get("inc") or "-").strip()
     layanan = (t.get("layanan") or "-").strip()
-    maps_link = (t.get("url") or t.get("link_maps") or "").strip() or "-"
+    maps_link = _short_maps_link(t)
     return (
         f"{sapaan}\n\n"
         f"Perkenalkan, saya Jatmiko, teknisi dari PT Telkom Akses (IndiHome). "
@@ -637,6 +650,101 @@ def wa_text(t):
 def wa_link(t):
     num = norm_phone(t["phone"])
     return f"https://wa.me/{num}?text={quote(wa_text(t), safe='')}" if num else ""
+
+
+# ================================================================ Antrian WA (file .txt)
+ANTRIAN_FILE = env("ANTRIAN_FILE", "antrian_wa.txt")
+KIRIM_BATCH = max(1, int(env("KIRIM_BATCH", "5")))
+
+
+def _antrian_to_line(r):
+    return (
+        f"[{r['status']}] {r['inc']} | {r['nama']} | {r['telepon']} | "
+        f"{r['layanan']} | {r['odp']} | {r['maps']}"
+    )
+
+
+def _item_to_antrian(item, status="AKTIF"):
+    return {
+        "status": status,
+        "inc": (item.get("inc") or "-").strip(),
+        "nama": (item.get("name") or "-").strip(),
+        "telepon": norm_phone(item.get("phone") or ""),
+        "layanan": (item.get("layanan") or "-").strip(),
+        "odp": (item.get("odp") or "-").strip(),
+        "maps": _short_maps_link(item),
+    }
+
+
+def load_antrian():
+    rows = []
+    if not os.path.exists(ANTRIAN_FILE):
+        return rows
+    try:
+        with open(ANTRIAN_FILE, "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                m = re.match(r"^\[(AKTIF|SENT|SELESAI)\]\s*(.+)$", line)
+                if not m:
+                    continue
+                parts = [p.strip() for p in m.group(2).split("|")]
+                parts += [""] * (6 - len(parts))
+                rows.append({
+                    "status": m.group(1),
+                    "inc": parts[0], "nama": parts[1], "telepon": parts[2],
+                    "layanan": parts[3], "odp": parts[4], "maps": parts[5],
+                })
+    except Exception:
+        log.exception("Gagal membaca file antrian WA")
+    return rows
+
+
+def save_antrian(rows):
+    try:
+        with open(ANTRIAN_FILE, "w", encoding="utf-8") as f:
+            for r in rows:
+                f.write(_antrian_to_line(r) + "\n")
+    except Exception:
+        log.exception("Gagal menulis file antrian WA")
+
+
+def append_antrian(items):
+    """Tambahkan tiket baru (yang punya nomor WA valid) ke bawah file antrian tanpa duplikasi."""
+    rows = load_antrian()
+    existing = {r["inc"].upper() for r in rows if r["inc"] != "-"}
+    for t in items:
+        inc = (t.get("inc") or "-").strip()
+        if inc == "-" or inc.upper() in existing:
+            continue
+        if not norm_phone(t.get("phone") or ""):
+            continue
+        rows.append(_item_to_antrian(t, "AKTIF"))
+        existing.add(inc.upper())
+    save_antrian(rows)
+    return rows
+
+
+def mark_antrian_status(incs, status):
+    if not incs:
+        return
+    inc_set = {i.strip().upper() for i in incs}
+    rows = load_antrian()
+    changed = False
+    for r in rows:
+        if r["inc"].upper() in inc_set and r["status"] != status:
+            r["status"] = status
+            changed = True
+    if changed:
+        save_antrian(rows)
+    return rows
+
+
+def _wa_link_from_row(r):
+    num = r["telepon"]
+    if not num:
+        return ""
+    t = {"name": r["nama"], "inc": r["inc"], "layanan": r["layanan"], "url": r["maps"], "coord": None}
+    return f"https://wa.me/{num}?text={quote(wa_text(t), safe='')}"
 
 
 def close_template(d):
@@ -1630,8 +1738,70 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "/add_tiket - input tiket baru\n"
         "/aktif - daftar tiket aktif + rute\n"
         "/kendala - daftar tiket kendala lokasi/data\n"
-        "/close_ticket - tutup tiket (tap INC)",
+        "/close_ticket - tutup tiket (tap INC)\n"
+        "/kirim - kirim batch antrian WA berikutnya\n"
+        "/antrian - lihat file antrian WA",
         reply_markup=MAIN_KB,
+    )
+
+
+async def cmd_antrian(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    rows = load_antrian()
+    if not rows:
+        await msg.reply_text(
+            "Belum ada antrian WA. Proses tiket via /add_tiket dulu.", reply_markup=MAIN_KB
+        )
+        return
+    n_aktif = sum(r["status"] == "AKTIF" for r in rows)
+    n_sent = sum(r["status"] == "SENT" for r in rows)
+    n_selesai = sum(r["status"] == "SELESAI" for r in rows)
+    content = "\n".join(_antrian_to_line(r) for r in rows).encode("utf-8")
+    document = io.BytesIO(content)
+    document.name = os.path.basename(ANTRIAN_FILE)
+    await msg.reply_document(
+        document=document,
+        filename=document.name,
+        caption=f"Antrian WA: {n_aktif} AKTIF | {n_sent} SENT | {n_selesai} SELESAI",
+    )
+
+
+async def cmd_kirim(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    msg = update.effective_message
+    rows = load_antrian()
+    aktif = [r for r in rows if r["status"] == "AKTIF"]
+    sent = [r for r in rows if r["status"] == "SENT"]
+    if not aktif:
+        if sent:
+            await msg.reply_text(
+                f"Semua {len(sent)} tiket sudah dikirim (SENT). Tutup tiket via /close_ticket, "
+                "lalu ketik /kirim lagi untuk batch berikutnya.",
+                reply_markup=MAIN_KB,
+            )
+        else:
+            await msg.reply_text("Tidak ada tiket AKTIF dalam antrian.", reply_markup=MAIN_KB)
+        return
+
+    batch = aktif[:KIRIM_BATCH]
+    e = html.escape
+    lines = [f"<b>Kirim WA — {len(batch)} tiket</b> (sisa {len(aktif) - len(batch)} AKTIF)"]
+    for i, r in enumerate(batch, 1):
+        wa = _wa_link_from_row(r)
+        inc_part = f'<a href="{e(wa)}">{e(r["inc"])}</a>' if wa else e(r["inc"])
+        lines.append(f"{i}. {inc_part} | {e(r['nama'])} ({e(r['telepon'])})")
+    lines.append("Tekan INC untuk kirim WA. Setelah selesai, tutup tiket via /close_ticket, lalu /kirim lagi.")
+
+    await asyncio.to_thread(mark_antrian_status, [r["inc"] for r in batch], "SENT")
+    await send_long(msg, "\n\n".join(lines), html_mode=True, reply_markup=MAIN_KB)
+
+    rows_after = load_antrian()
+    content = "\n".join(_antrian_to_line(r) for r in rows_after).encode("utf-8")
+    document = io.BytesIO(content)
+    document.name = os.path.basename(ANTRIAN_FILE)
+    await msg.reply_document(
+        document=document,
+        filename=document.name,
+        caption="File antrian WA terbaru (penanda AKTIF/SENT/SELESAI).",
     )
 
 
@@ -1765,6 +1935,8 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await q.message.reply_text(f"Error: {e}", reply_markup=MAIN_KB)
         return ConversationHandler.END
 
+    await asyncio.to_thread(append_antrian, items)
+
     n_baru = sum(t["status"] == "BARU" for t in items)
     n_lama = sum(t["status"] == "LAMA" for t in items)
     n_noloc = sum(t.get("coord") is None for t in items)
@@ -1894,6 +2066,8 @@ async def close_receive(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
                             addr_overrides[inc] = full_addr
 
             found, missing, sisa_aktif = await asyncio.to_thread(store.close, incs, now, addr_overrides)
+            if found:
+                await asyncio.to_thread(mark_antrian_status, [d["inc"] for d in found], "SELESAI")
             if sisa_aktif and start:
                 next_order = await get_ordered_aktif_items(sisa_aktif, start, client=client)
     except Exception as e:
@@ -2101,6 +2275,8 @@ async def post_init(app: Application):
         BotCommand("aktif", "Daftar tiket aktif & rute OSRM"),
         BotCommand("kendala", "Daftar tiket kendala lokasi & data"),
         BotCommand("close_ticket", "Tutup tiket (tap INC)"),
+        BotCommand("kirim", "Kirim batch antrian WA berikutnya"),
+        BotCommand("antrian", "Lihat file antrian WA"),
         BotCommand("cancel", "Batalkan proses saat ini"),
     ])
 
@@ -2146,6 +2322,8 @@ def _build_application():
     app.add_handler(MessageHandler(U & filters.Regex("^Batal$"), cancel))
     app.add_handler(CommandHandler("kendala", show_kendala, filters=U))
     app.add_handler(MessageHandler(U & filters.Regex(f"^{re.escape(MENU_KENDALA)}$"), show_kendala))
+    app.add_handler(CommandHandler("kirim", cmd_kirim, filters=U))
+    app.add_handler(CommandHandler("antrian", cmd_antrian, filters=U))
     app.add_error_handler(on_error)
     return app
 
