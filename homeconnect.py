@@ -1684,7 +1684,10 @@ def _split_plain_segment(text, limit):
 
 def split_text(text, limit=3900, html_mode=False, max_entities=80):
     def size(x):
-        return len(html.unescape(re.sub(r"<[^>]+>", "", x))) if html_mode else len(x)
+        # Hitung panjang RAW (termasuk URL di dalam <a href="...">). Sebelumnya tag
+        # dihapus, sehingga href wa.me yang sangat panjang tidak terhitung dan pesan
+        # melebihi 4096 karakter -> "message is too long / entities too long".
+        return len(x)
 
     def ents(x):
         return len(re.findall(r"<(?:a|b|code)[ >]", x)) if html_mode else 0
@@ -1787,9 +1790,10 @@ async def cmd_kirim(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     lines = [f"<b>Kirim WA — {len(batch)} tiket</b> (sisa {len(aktif) - len(batch)} AKTIF)"]
     for i, r in enumerate(batch, 1):
         wa = _wa_link_from_row(r)
-        inc_part = f'<a href="{e(wa)}">{e(r["inc"])}</a>' if wa else e(r["inc"])
-        lines.append(f"{i}. {inc_part} | {e(r['nama'])} ({e(r['telepon'])})")
-    lines.append("Tekan INC untuk kirim WA. Setelah selesai, tutup tiket via /close_ticket, lalu /kirim lagi.")
+        inc_part = f'<code>{e(r["inc"])}</code>'
+        phone_part = f'<a href="{e(wa)}">{e(r["telepon"])}</a>' if wa else e(r["telepon"])
+        lines.append(f"{i}. {inc_part} | {e(r['nama'])} | {phone_part}")
+    lines.append("Tekan nomor telepon untuk kirim WA. INC bisa di-hold untuk disalin. Tutup tiket via /close_ticket, lalu /kirim lagi.")
 
     await asyncio.to_thread(mark_antrian_status, [r["inc"] for r in batch], "SENT")
     await send_long(msg, "\n\n".join(lines), html_mode=True, reply_markup=MAIN_KB)
