@@ -1264,6 +1264,32 @@ def build_report(items, start, dist_matrices=None, is_fallback=False):
     return blocks
 
 
+def ordered_tickets(items, start, dist_matrices=None, is_fallback=False):
+    """Kembalikan list tiket dalam urutan tampilan: tanpa-lokasi dulu, lalu klaster terdekat."""
+    dist_matrices = dist_matrices or {}
+    groups = {}
+    for t in items:
+        groups.setdefault(t["ticket_date"], []).append(t)
+
+    ordered = []
+    for d in sorted(groups, key=date_key):
+        g = groups[d]
+        no_loc = sorted([t for t in g if t.get("coord") is None], key=_no_loc_sort_key)
+        located = [t for t in g if t.get("coord") is not None]
+        dist = dist_matrices.get(d)
+        if located and dist is None:
+            dist = fallback_matrix([start] + [t["coord"] for t in located])
+        main_order, far_order, _ = route_with_clusters(start, located, dist_matrix=dist)
+        far_incs = {t["inc"] for t in far_order}
+        for t in no_loc:
+            t["is_far"] = False
+            ordered.append(t)
+        for t in main_order + far_order:
+            t["is_far"] = t["inc"] in far_incs
+            ordered.append(t)
+    return ordered
+
+
 def format_inc_series(items):
     """Format INC dalam code block agar mudah di-hold lalu disalin di Telegram."""
     incs = [str(t.get("inc") or "").strip() for t in items]
@@ -1643,8 +1669,8 @@ async def process(tickets):
         await asyncio.to_thread(store.resolve_kendala, r_inc, r_jenis, now)
 
     open_kendala = [k for k in kendala_rows if k.get("status") == "OPEN"]
-    blocks = build_report(items, start, dist_matrices=dist_matrices, is_fallback=any_fallback)
-    return blocks, items, skipped, failed, open_kendala
+    ordered = ordered_tickets(items, start, dist_matrices=dist_matrices, is_fallback=any_fallback)
+    return ordered, items, skipped, failed, open_kendala
 
 
 # ================================================================ Telegram UI
@@ -1933,7 +1959,7 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         return ConversationHandler.END
     await q.edit_message_text(f"Memproses {len(buf)} tiket (pencarian alamat & rute OSRM)...")
     try:
-        blocks, items, skipped, failed, open_kendala = await process(buf)
+        ordered, items, skipped, failed, open_kendala = await process(buf)
     except Exception as e:
         log.exception("process gagal")
         await q.message.reply_text(f"Error: {e}", reply_markup=MAIN_KB)
@@ -1951,8 +1977,8 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"Kendala dicatat: {len(open_kendala)} (cek /kendala)\n"
         f"Sudah selesai (dilewati): {len(skipped)}"
     )
-    for b in blocks:
-        await send_long(q.message, b, html_mode=True)
+    for n, t in enumerate(ordered, 1):
+        await send_long(q.message, _format_ticket_entry(n, t, include_date=True), html_mode=True)
 
     extra = []
     if skipped:
