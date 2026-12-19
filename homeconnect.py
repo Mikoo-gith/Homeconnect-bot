@@ -631,7 +631,7 @@ def wa_text(t):
         f"{sapaan}\n\n"
         f"Perkenalkan, saya Jatmiko, teknisi dari PT Telkom Akses (IndiHome). "
         f"Menginformasikan bahwa tiket {inc} dengan nomor layanan {layanan} terdaftar untuk kegiatan Home Survey, "
-        "yaitu pengecekan dan pencocokan data alamat serta titik pemasangan layanan di rumah Bapak/Ibu. "
+        "yaitu pengecekan dan pencocokan data alamat serta titik layanan di rumah Bapak/Ibu. "
         "Kegiatan ini GRATIS, tanpa biaya dan tanpa penawaran produk.\n\n"
         "📌 Data yang perlu dikonfirmasi:\n"
         f"• Nama terdaftar: {nama_pelanggan or '-'}\n"
@@ -1177,7 +1177,8 @@ def _route_km_from_matrix(start, order, pts_map, dist):
     return total_m / 1000.0
 
 
-def _format_ticket_entry(n, t, include_date=False, include_number=True):
+def _format_ticket_entry(n, t, include_date=False, include_number=True, inc_tap=False, extra_field=""):
+    """Format tiket: INC, nomor layanan, dan ODP dipisah dalam <code> agar bisa di-hold untuk disalin."""
     e = html.escape
     wa = wa_link(t)
     murl = (t.get("url") or "").strip()
@@ -1185,16 +1186,23 @@ def _format_ticket_entry(n, t, include_date=False, include_number=True):
     prefix = mark_of(t)
     num_part = f"{n}. " if include_number else ""
     date_part = f"({e(t['ticket_date'])}) " if include_date else ""
-    line1 = f"{num_part}{e(prefix)}{date_part}<code>{e(t['inc'])}</code> | {e(t.get('layanan') or '-')} | {e(t['odp'])}"
+    inc_txt = f"/{e(t['inc'].strip())}" if inc_tap else f"<code>{e(t['inc'])}</code>"
+    line1 = (
+        f"{num_part}{e(prefix)}{date_part}🏠 {inc_txt} | "
+        f"<code>{e(t.get('layanan') or '-')}</code> | <code>{e(t['odp'])}</code> |"
+    )
+    if extra_field:
+        line1 += f" {e(extra_field)}"
 
-    wa_part = f' <a href="{e(wa)}">Chat WA</a>' if wa else ""
-    line2 = f"{e(t['name'])} ({e(t['phone'])}){wa_part}"
+    phone_txt = e(t["phone"])
+    phone_part = f'<a href="{e(wa)}">{phone_txt}</a>' if wa else phone_txt
+    line2 = f"CP : {e(t['name'])} ({phone_part})"
 
     lines = [line1, line2]
     if murl and murl != "-":
-        lines.append(f'<a href="{e(murl)}">Buka Maps</a>')
+        lines.append(f"Lokasi : {e(murl)}")
     else:
-        lines.append("Lokasi: -")
+        lines.append("Lokasi : -")
     return "\n".join(lines)
 
 
@@ -1313,7 +1321,7 @@ def build_aktif_report(items, start, dist_matrix=None, is_fallback=False):
 
     ordered = ordered_located + no_loc
     return "\n\n".join(
-        _format_ticket_entry(i, t, include_date=True, include_number=False)
+        _format_ticket_entry(i, t, include_date=False, include_number=False)
         for i, t in enumerate(ordered, 1)
     )
 
@@ -1976,7 +1984,7 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         f"Sudah selesai (dilewati): {len(skipped)}"
     )
     for n, t in enumerate(ordered, 1):
-        await send_long(q.message, _format_ticket_entry(n, t, include_date=True), html_mode=True)
+        await send_long(q.message, _format_ticket_entry(n, t), html_mode=True)
 
     extra = []
     if skipped:
@@ -2001,21 +2009,9 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
 
 # ---- close ticket
 def _format_close_list(order):
-    e = html.escape
     parts = []
     for n, t in enumerate(order, 1):
-        wa = wa_link(t)
-        wa_part = f' <a href="{e(wa)}">Chat WA</a>' if wa else ""
-        lines = [
-            f"{n}. ({e(t['ticket_date'])}) /{e(t['inc'].strip())} | {e(t.get('layanan') or '-')} | {e(t['odp'])}",
-            f"{e(t['name'])} ({e(t['phone'])}){wa_part}",
-        ]
-        murl = (t.get("url") or "").strip()
-        if murl and murl != "-":
-            lines.append(f'<a href="{e(murl)}">Buka Maps</a>')
-        else:
-            lines.append("Lokasi: -")
-        parts.append("\n".join(lines))
+        parts.append(_format_ticket_entry(n, t, include_date=False, inc_tap=True))
     return "\n\n".join(parts)
 
 
@@ -2257,29 +2253,21 @@ async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
             inc = (d.get("inc") or "-").strip()
             jk = d.get("jenis_kendala") or "-"
             link = (d.get("link_maps") or "").strip()
-            tap_inc = f"/{inc}" if inc != "-" and inc in aktif_map else inc
-            t_date = norm_date(d.get("ticket_date", ""), "-")
-            odp = d.get("odp") or "-"
 
             t_obj = {
                 "inc": inc,
                 "name": d.get("nama") or "-",
                 "phone": d.get("telepon") or "-",
                 "layanan": d.get("layanan") or "-",
+                "odp": d.get("odp") or "-",
+                "ticket_date": norm_date(d.get("ticket_date", ""), "-"),
                 "url": link,
             }
-            wa = wa_link(t_obj)
-            wa_part = f' <a href="{e(wa)}">Chat WA</a>' if wa else ""
-
-            line1 = f"{n}. ({e(t_date)}) <b>{e(tap_inc)}</b> | {e(t_obj['layanan'])} | {e(odp)} | {e(jk)}"
-            line2 = f"{e(t_obj['name'])} ({e(t_obj['phone'])}){wa_part}"
-
-            entry_lines = [line1, line2]
-            if link and link != "-":
-                entry_lines.append(f'<a href="{e(link)}">Buka Maps</a>')
-            else:
-                entry_lines.append("Lokasi: -")
-            paras.append("\n".join(entry_lines))
+            tap_inc = inc != "-" and inc in aktif_map
+            paras.append(_format_ticket_entry(
+                n, t_obj, include_date=False, include_number=True,
+                inc_tap=tap_inc, extra_field=jk,
+            ))
 
         await send_long(msg, "\n\n".join(paras), html_mode=True, reply_markup=MAIN_KB)
     except Exception as err:
