@@ -83,7 +83,7 @@ PETUGAS_NIK = env("PETUGAS_NIK")
 PERUSAHAAN = env("PERUSAHAAN", "TelkomAkses Telkom")
 CLOSE_KETERANGAN = env("CLOSE_KETERANGAN", "DONE DAN SCC")
 OSRM_URL = env("OSRM_URL", "https://router.project-osrm.org").rstrip("/")
-CLUSTER_MAX_M = float(env("CLUSTER_MAX_M", "2500"))
+CLUSTER_MAX_M = float(env("CLUSTER_MAX_M", "1000"))
 
 if not BOT_TOKEN or not SHEET_ID or not ALLOWED:
     raise SystemExit("BOT_TOKEN, SHEET_ID, dan ALLOWED_USER_IDS wajib diisi di .env / Secrets")
@@ -95,13 +95,15 @@ BASE_HEADERS = [
     "received_at", "ticket_date", "inc", "jenis", "sa", "pic", "odp", "nama",
     "telepon", "lat", "lng", "alamat", "link_maps", "times_received", "last_seen_at",
 ]
-HEADERS_AKTIF = BASE_HEADERS + ["layanan"]
+HEADERS_AKTIF = BASE_HEADERS + ["layanan", "note"]
 HEADERS_SELESAI = BASE_HEADERS + ["closed_at", "layanan"]
 HEADERS_LOG = ["logged_at", "inc", "event", "ticket_date"]
 HEADERS_KENDALA = [
     "logged_at", "ticket_date", "inc", "jenis_kendala", "detail",
     "odp", "nama", "telepon", "layanan", "link_maps", "status", "resolved_at",
 ]
+# Tab baru untuk cache jarak tempuh (tidak menyentuh sheet lama).
+HEADERS_JARAK = ["computed_at", "key_from", "key_to", "dist_m", "dur_s", "profil"]
 IDX = {h: i for i, h in enumerate(HEADERS_AKTIF)}
 IDX_KENDALA = {h: i for i, h in enumerate(HEADERS_KENDALA)}
 
@@ -114,6 +116,7 @@ class Store:
         self.selesai = self._ws(sh, "Selesai", HEADERS_SELESAI)
         self.log = self._ws(sh, "Log", HEADERS_LOG)
         self.kendala = self._ws(sh, "Kendala", HEADERS_KENDALA)
+        self.jarak = self._ws(sh, "Jarak", HEADERS_JARAK)
 
     @staticmethod
     def _ws(sh, name, headers):
@@ -134,6 +137,42 @@ class Store:
             if d["inc"]:
                 out[d["inc"]] = d
         return out
+
+    def set_note(self, inc, note, now=None):
+        """Simpan/timpa kolom note untuk satu tiket di tab Aktif. Tidak mengubah status."""
+        row = self.load_aktif().get(inc)
+        if not row:
+            return None
+        note = (note or "").strip()
+        if len(note) > 900:
+            note = note[:900]
+        col = IDX["note"] + 1
+        self.aktif.update_cell(row["row"], col, note)
+        return row["row"]
+
+    def load_jarak(self):
+        """Baca cache jarak dari tab Jarak -> {(from, to): (dist_m, dur_s)}."""
+        out = {}
+        try:
+            for r in self.jarak.get_all_values()[1:]:
+                if len(r) < 4 or not r[1] or not r[2]:
+                    continue
+                try:
+                    out[(r[1], r[2])] = (float(r[3] or 0), float(r[4] or 0))
+                except ValueError:
+                    continue
+        except Exception:
+            log.exception("Gagal membaca cache jarak")
+        return out
+
+    def save_jarak_rows(self, rows):
+        """Tambahkan baris cache jarak baru (list of [computed_at, from, to, dist, dur, profil])."""
+        if not rows:
+            return
+        try:
+            self.jarak.append_rows(rows, value_input_option="RAW")
+        except Exception:
+            log.exception("Gagal menyimpan cache jarak")
 
     def load_selesai_inc(self):
         return set(self.selesai.col_values(IDX["inc"] + 1)[1:])
@@ -866,6 +905,462 @@ def path_len(start, order):
     return sum(hav(pts[i], pts[i + 1]) for i in range(len(pts) - 1))
 
 
+# ---- Mesin rute: jarak tempuh jalan (OSRM, satu arah dihormati) + cache sheet
+ROUTE_PROFILE = env("ROUTE_PROFILE", "driving")
+ROUTE_TIME_LIMIT_S = max(1, int(env("ROUTE_TIME_LIMIT_S", "3")))
+
+
+class RoutingError(RuntimeError):
+    """Dilempar saat layanan routing gagal, supaya tidak diam-diam memakai garis lurus."""
+
+
+def _coord_key(p):
+    return f"{p[0]:.6f},{p[1]:.6f}"
+
+
+def okey(points):
+    """Kunci arah (from, to) untuk setiap pasangan; simetris digabung agar hemat kuota."""
+    keys = [_coord_key(p) for p in points]
+    pairs = []
+    for i in range(len(keys)):
+        for j in range(len(keys)):
+            if i == j:
+                continue
+            pairs.append((i, j, f"{keys[i]}>{keys[j]}"))
+    return pairs
+
+
+async def compute_travel_matrix(client, points, cache=None, persist=None):
+    """Matriks jarak tempuh asimetris (meter) - jarak jalan, bukan garis lurus.
+
+    Sumber: OSRM table (profil ROUTE_PROFILE, default driving) yang menghormati jalan
+    satu arah. Hasil disimpan di tab `Jarak` agar pasangan yang sama tidak dihitung ulang.
+    Bila routing gagal -> raise RoutingError (tidak memakai garis lurus).
+    """
+    n = len(points)
+    if n == 0:
+        return [], []
+    if n == 1:
+        return [[0.0]], [[0.0]]
+
+    cache = cache or {}
+    dist = [[None] * n for _ in range(n)]
+    dur = [[None] * n for _ in range(n)]
+    for i in range(n):
+        dist[i][i] = 0.0
+        dur[i][i] = 0.0
+
+    keys = [_coord_key(p) for p in points]
+    mem_key = tuple(keys) + (ROUTE_PROFILE,)
+    if mem_key in _matrix_cache:
+        d, t = _matrix_cache[mem_key]
+        return [row[:] for row in d], [row[:] for row in t]
+
+    # 1) Ambil dari cache sheet
+    missing = []
+    for i in range(n):
+        for j in range(n):
+            if i == j:
+                continue
+            hit = cache.get(f"{keys[i]}>{keys[j]}")
+            if hit is None:
+                missing.append((i, j))
+            else:
+                dist[i][j], dur[i][j] = hit
+    fetched = []
+
+    # 2) Hitung sisanya lewat OSRM table, dipecah agar tidak melewati batas server
+    if missing:
+        need = sorted({i for i, _ in missing} | {j for _, j in missing})
+        chunk = 40
+        for start in range(0, len(need), chunk):
+            idx = need[start:start + chunk]
+            coords = ";".join(f"{points[k][1]:.6f},{points[k][0]:.6f}" for k in idx)
+            url = (
+                f"{OSRM_URL}/table/v1/{ROUTE_PROFILE}/{coords}"
+                "?annotations=distance,duration"
+            )
+            try:
+                r = await client.get(url, timeout=30)
+                r.raise_for_status()
+                data = r.json()
+            except Exception as exc:
+                raise RoutingError(f"OSRM tidak dapat dihubungi: {exc}") from exc
+            if data.get("code") != "Ok":
+                raise RoutingError(f"OSRM menolak permintaan (code={data.get('code')})")
+            raw_d = data.get("distances")
+            raw_t = data.get("durations") or []
+            if not raw_d:
+                raise RoutingError("OSRM tidak mengembalikan matriks jarak")
+            pos = {g: k for k, g in enumerate(idx)}
+            for i in range(n):
+                if i not in pos:
+                    continue
+                for j in range(n):
+                    if j not in pos or i == j:
+                        continue
+                    gx, gy = pos[i], pos[j]
+                    dval = raw_d[gx][gy] if gx < len(raw_d) and gy < len(raw_d[gx]) else None
+                    if dval is None:
+                        raise RoutingError(
+                            f"Rute {keys[i]} -> {keys[j]} tidak ditemukan OSRM "
+                            "(kemungkinan titik jatuh di luar jaringan jalan)"
+                        )
+                    dval = float(dval)
+                    tval = 0.0
+                    try:
+                        tval = float(raw_t[gx][gy]) if raw_t else 0.0
+                    except (TypeError, IndexError, ValueError):
+                        tval = 0.0
+                    dist[i][j], dur[i][j] = dval, tval
+                    fetched.append((keys[i], keys[j], dval, tval))
+
+    # 3) Simpan hasil baru ke cache sheet
+    if fetched and persist:
+        now = datetime.now(TZ).strftime("%Y-%m-%d %H:%M:%S")
+        rows = [[now, a, b, f"{d:.1f}", f"{t:.1f}", ROUTE_PROFILE] for a, b, d, t in fetched]
+        try:
+            await asyncio.to_thread(persist, rows)
+        except Exception:
+            log.exception("Cache jarak gagal disimpan, rute tetap dipakai")
+
+    _matrix_cache[mem_key] = ([row[:] for row in dist], [row[:] for row in dur])
+    return dist, dur
+
+
+def build_clusters(items, dist, max_m=None):
+    """Complete-linkage: satu klaster hanya jika SEMUA anggotanya berjarak tempuh <= max_m.
+
+    Berbeda dari single-linkage lama yang bisa 'berantai' (A~B, B~C, tapi A jauh dari C).
+    Syarat dicek ke SELURUH anggota klaster, bukan hanya anggota terdekat, sehingga
+    efek berantai tidak mungkin terjadi.
+
+    `dist` adalah matriks jarak dengan titik awal di indeks 0, jadi item ke-i
+    berada di indeks i+1.
+    """
+    max_m = CLUSTER_MAX_M if max_m is None else max_m
+    n = len(items)
+    if n == 0:
+        return []
+    if n == 1:
+        return [[0]]
+
+    def dmat(a, b):
+        """Jarak tempuh item a -> item b (indeks item 0-based)."""
+        return dist[a + 1][b + 1]
+
+    remaining = set(range(n))
+    clusters = []
+    while remaining:
+        seed = min(remaining)
+        cluster = [seed]
+        remaining.discard(seed)
+        changed = True
+        while changed:
+            changed = False
+            best_add, best_key = None, None
+            for cand in sorted(remaining):
+                ok = True
+                worst = 0.0
+                for c in cluster:
+                    m = max(dmat(cand, c), dmat(c, cand))
+                    if m > max_m:
+                        ok = False
+                        break
+                    worst = max(worst, m)
+                if ok and (best_key is None or worst < best_key):
+                    best_add, best_key = cand, worst
+            if best_add is not None:
+                cluster.append(best_add)
+                remaining.discard(best_add)
+                changed = True
+        clusters.append(sorted(cluster))
+    return clusters
+
+
+
+def _int_matrix(points, dist):
+    """Matriks integer (meter x 100) dari matriks jarak; nilai tak hingga jadi mahal."""
+    n = len(points)
+    finite = [v for row in dist for v in row if v != float("inf") and v is not None]
+    cap = int(max(finite) * 100) + 10**7 if finite else 10**9
+    out = []
+    for i in range(n):
+        row = []
+        for j in range(n):
+            v = dist[i][j]
+            row.append(cap if (v is None or v == float("inf")) else int(round(v * 100)))
+        out.append(row)
+    return out
+
+
+def _or_tools_open_path(matrix, time_limit_s=None):
+    """Jalur terbuka (tanpa balik ke awal) atas matriks jarak integer.
+
+    matrix[i][j] = biaya node i -> node j; node 0 = titik awal.
+    Mengembalikan urutan node 1..n sebagai indeks item 0..n-1.
+    """
+    try:
+        from ortools.constraint_solver import pywrapcp, routing_enums_pb2
+    except ImportError as exc:
+        raise RoutingError(
+            "OR-Tools belum terpasang. Jalankan: pip install ortools"
+        ) from exc
+
+    size = len(matrix)
+    if size <= 1:
+        return []
+    if size == 2:
+        return [0]
+
+    # biaya kembali ke node 0 dibuat 0 -> hasilnya jalur terbuka, bukan loop tertutup
+    m = []
+    for i in range(size):
+        row = []
+        for j in range(size):
+            if j == 0:
+                row.append(0)
+            else:
+                row.append(int(matrix[i][j]))
+        m.append(row)
+
+    manager = pywrapcp.RoutingIndexManager(size, 1, 0)
+    routing = pywrapcp.RoutingModel(manager)
+
+    def cb(from_index, to_index):
+        return m[manager.IndexToNode(from_index)][manager.IndexToNode(to_index)]
+
+    cb_idx = routing.RegisterTransitCallback(cb)
+    routing.SetArcCostEvaluatorOfAllVehicles(cb_idx)
+
+    params = pywrapcp.DefaultRoutingSearchParameters()
+    params.first_solution_strategy = routing_enums_pb2.FirstSolutionStrategy.PATH_CHEAPEST_ARC
+    params.local_search_metaheuristic = (
+        routing_enums_pb2.LocalSearchMetaheuristic.GUIDED_LOCAL_SEARCH
+    )
+    params.time_limit.FromSeconds(time_limit_s or ROUTE_TIME_LIMIT_S)
+
+    solution = routing.SolveWithParameters(params)
+    if solution is None:
+        raise RoutingError("OR-Tools tidak menemukan rute yang layak")
+
+    order = []
+    idx = routing.Start(0)
+    while not routing.IsEnd(idx):
+        node = manager.IndexToNode(idx)
+        if node != 0:
+            order.append(node - 1)
+        idx = solution.Value(routing.NextVar(idx))
+    return order
+
+
+def _best_internal(block, entry_node, dist):
+    """Urutan terbaik mengunjungi satu blok mulai dari entry_node (indeks matriks)."""
+    BIG = float("inf")
+    k = len(block)
+    if k == 1:
+        return dist[entry_node][block[0] + 1], [block[0]]
+    dp = {}
+    for i, node in enumerate(block):
+        dp[((1 << i), i)] = (dist[entry_node][node + 1], (node,))
+    for mask in range(1, 1 << k):
+        for last in range(k):
+            cur = dp.get((mask, last))
+            if cur is None or mask == (1 << k) - 1:
+                continue
+            for nxt in range(k):
+                if mask & (1 << nxt):
+                    continue
+                nm = mask | (1 << nxt)
+                cand = cur[0] + dist[block[last] + 1][block[nxt] + 1]
+                if cand < dp.get((nm, nxt), (BIG, ()))[0]:
+                    dp[nm, nxt] = (cand, cur[1] + (block[nxt],))
+    full = (1 << k) - 1
+    best = (BIG, [])
+    for last in range(k):
+        r = dp.get((full, last))
+        if r and r[0] < best[0]:
+            best = (r[0], list(r[1]))
+    return best
+
+
+def _block_dp_order(blocks, dist, time_limit_s=None):
+    """Urutan kunjungan per BLOK klaster secara eksak (Held-Karp atas blok).
+
+    Setiap blok (= satu klaster) dikunjungi sebagai satu kesatuan berurutan,
+    sehingga kontiguitas klaster DIJAMIN. Biaya dari matriks asimetris, jadi
+    jalan satu arah tetap dihormati. Indeks matriks = indeks item + 1.
+    """
+    BIG = float("inf")
+    n_blocks = len(blocks)
+    if n_blocks == 0:
+        return []
+    if n_blocks == 1:
+        return _best_internal(blocks[0], 0, dist)[1]
+
+    def expand(prev_node, bi):
+        """Semua (cost, path) untuk mengunjungi blok bi mulai dari prev_node."""
+        bl = blocks[bi]
+        k = len(bl)
+        if k == 1:
+            return [(dist[prev_node][bl[0] + 1], (bl[0],))]
+        dp = {}
+        for i, node in enumerate(bl):
+            dp[((1 << i), i)] = (dist[prev_node][node + 1], (node,))
+        for mask in range(1, 1 << k):
+            for last in range(k):
+                cur = dp.get((mask, last))
+                if cur is None or mask == (1 << k) - 1:
+                    continue
+                for nxt in range(k):
+                    if mask & (1 << nxt):
+                        continue
+                    nm = mask | (1 << nxt)
+                    cand = cur[0] + dist[bl[last] + 1][bl[nxt] + 1]
+                    if cand < dp.get((nm, nxt), (BIG, ()))[0]:
+                        dp[nm, nxt] = (cand, cur[1] + (bl[nxt],))
+        full = (1 << k) - 1
+        return [r for last in range(k) if (r := dp.get((full, last)))]
+
+    states = {}
+    for bi in range(n_blocks):
+        for cost, path in expand(0, bi):
+            key = (1 << bi, path[-1])
+            if cost < states.get(key, (BIG, None))[0]:
+                states[key] = (cost, path)
+
+    for _ in range(n_blocks - 1):
+        nxt_states = {}
+        for (mask, last_node), (cost, npath) in states.items():
+            for bi in range(n_blocks):
+                if mask & (1 << bi):
+                    continue
+                for c2, p2 in expand(last_node, bi):
+                    nm = mask | (1 << bi)
+                    key = (nm, p2[-1])
+                    total = cost + c2
+                    if total < nxt_states.get(key, (BIG, None))[0]:
+                        nxt_states[key] = (total, npath + p2)
+        states = nxt_states
+
+    full_mask = (1 << n_blocks) - 1
+    best, best_path = BIG, None
+    for (mask, _last), (cost, path) in states.items():
+        if mask == full_mask and cost < best:
+            best, best_path = cost, path
+    return list(best_path) if best_path else [n for bl in blocks for n in bl]
+
+
+def _order_blocks_greedy(blocks, dist):
+    """Urutan blok untuk jumlah blok besar: nearest-neighbour lalu 2-opt berorientasi."""
+    def build(seq):
+        out, prev = [], 0
+        for b in seq:
+            _c, path = _best_internal(blocks[b], prev, dist)
+            out.extend(path)
+            prev = path[-1] + 1
+        cost, prev = 0.0, 0
+        for m in out:
+            cost += dist[prev][m + 1]
+            prev = m + 1
+        return cost, out
+
+    remaining = list(range(len(blocks)))
+    seq, cur = [], 0
+    while remaining:
+        bi = min(remaining, key=lambda b: min(dist[cur][m + 1] for m in blocks[b]))
+        seq.append(bi)
+        remaining.remove(bi)
+        cur = _best_internal(blocks[bi], cur, dist)[1][-1] + 1
+
+    best_cost, best_out = build(seq)
+    improved = True
+    while improved:
+        improved = False
+        for i in range(len(seq)):
+            for j in range(i + 1, len(seq)):
+                cand = seq[:i] + seq[i:j + 1][::-1] + seq[j + 1:]
+                c, o = build(cand)
+                if c + 1e-6 < best_cost:
+                    seq, best_cost, best_out, improved = cand, c, o, True
+    return best_out
+
+
+def _group_consistent(order, clusters):
+    """True jika setiap klaster muncul sebagai satu blok bersebelahan pada `order`."""
+    pos = {m: i for i, m in enumerate(order)}
+    for cl in clusters:
+        if len(cl) < 2:
+            continue
+        if any(m not in pos for m in cl):
+            return False
+        ps = sorted(pos[m] for m in cl)
+        if ps[-1] - ps[0] != len(ps) - 1:
+            return False
+    return True
+
+
+def plan_route(items, dist, clusters, time_limit_s=None):
+    """Susun urutan akhir: tiap klaster satu blok, urutan antar blok optimal.
+
+    Kontiguitas klaster dijamin karena BLOK adalah unit dasar optimasi
+    (Held-Karp atas blok), bukan hasil tempelan setelah solver.
+    """
+    if not items:
+        return [], []
+    if len(items) == 1:
+        return list(items), [[items[0]]]
+
+    blocks = [list(cl) for cl in clusters]
+    covered = {m for bl in blocks for m in bl}
+    for i in range(len(items)):
+        if i not in covered:
+            blocks.append([i])
+
+    if len(blocks) <= 10:
+        idx_order = _block_dp_order(blocks, dist, time_limit_s=time_limit_s)
+    else:
+        idx_order = _order_blocks_greedy(blocks, dist)
+
+    seen, final_idx = set(), []
+    for i in idx_order:
+        if i not in seen:
+            seen.add(i)
+            final_idx.append(i)
+    for i in range(len(items)):
+        if i not in final_idx:
+            final_idx.append(i)
+
+    ordered = [items[i] for i in final_idx]
+    cluster_of = {}
+    for ci, bl in enumerate(blocks):
+        for m in bl:
+            cluster_of[m] = ci
+    groups, done = [], set()
+    for i in final_idx:
+        ci = cluster_of.get(i)
+        if ci is None:
+            groups.append([items[i]])
+            continue
+        if ci in done:
+            continue
+        groups.append([items[m] for m in final_idx if cluster_of.get(m) == ci])
+        done.add(ci)
+    return ordered, groups
+
+def route_km(indices, dist):
+    """Total jarak tempuh (km) untuk urutan indeks item pada matriks (0 = start)."""
+    if not indices:
+        return 0.0
+    total = 0.0
+    prev = 0
+    for i in indices:
+        total += dist[prev][i + 1]
+        prev = i + 1
+    return total / 1000.0
+
+
+
 def _open_path_cost(entry_idx, seq, dist):
     """Hitung total jarak tempuh (meter) jalur terbuka dari entry_idx melewati seq."""
     if not seq:
@@ -1177,7 +1672,8 @@ def _route_km_from_matrix(start, order, pts_map, dist):
     return total_m / 1000.0
 
 
-def _format_ticket_entry(n, t, include_date=False, include_number=True, inc_tap=False, extra_field=""):
+def _format_ticket_entry(n, t, include_date=False, include_number=True, inc_tap=False,
+                         extra_field="", with_note=False):
     """Format tiket: INC, nomor layanan, dan ODP dipisah dalam <code> agar bisa di-hold untuk disalin."""
     e = html.escape
     wa = wa_link(t)
@@ -1203,6 +1699,10 @@ def _format_ticket_entry(n, t, include_date=False, include_number=True, inc_tap=
         lines.append(f"Lokasi : {e(murl)}")
     else:
         lines.append("Lokasi : -")
+    if with_note:
+        note = (t.get("note") or "").strip()
+        if note:
+            lines.append(f"Note : {e(note)}")
     return "\n".join(lines)
 
 
@@ -1303,27 +1803,40 @@ def format_inc_series(items):
     return f"<code>{html.escape(chr(10).join(incs))}</code>" if incs else ""
 
 
-def build_aktif_report(items, start, dist_matrix=None, is_fallback=False):
-    """Daftar tiket aktif diurutkan dari terdekat ke start tanpa teks tambahan."""
+def build_aktif_report(items, start, dist_matrix=None, is_fallback=False, order=None,
+                       routing=False, total_km=None):
+    """Daftar tiket aktif. Jika `order` diberikan, urutan itu yang dipakai apa adanya.
+
+    `routing=True` menandakan urutan berasal dari jarak tempuh jalan (OSRM + OR-Tools),
+    bukan garis lurus.
+    """
     no_loc = sorted([t for t in items if t.get("coord") is None], key=_no_loc_sort_key)
-    located = [t for t in items if t.get("coord") is not None]
 
-    if located:
-        if dist_matrix is None:
-            dist_matrix = fallback_matrix([start] + [t["coord"] for t in located])
-        located_indexed = list(enumerate(located))
-        located_indexed.sort(
-            key=lambda pair: (dist_matrix[0][pair[0] + 1], hav(start, pair[1]["coord"]))
-        )
-        ordered_located = [pair[1] for pair in located_indexed]
+    if order is not None:
+        ordered = list(order)
     else:
-        ordered_located = []
+        located = [t for t in items if t.get("coord") is not None]
+        if located:
+            if dist_matrix is None:
+                dist_matrix = fallback_matrix([start] + [t["coord"] for t in located])
+            located_indexed = list(enumerate(located))
+            located_indexed.sort(
+                key=lambda pair: (dist_matrix[0][pair[0] + 1], hav(start, pair[1]["coord"]))
+            )
+            ordered_located = [pair[1] for pair in located_indexed]
+        else:
+            ordered_located = []
+        ordered = ordered_located + no_loc
 
-    ordered = ordered_located + no_loc
-    return "\n\n".join(
-        _format_ticket_entry(i, t, include_date=False, include_number=False)
+    head = ""
+    if total_km is not None and routing:
+        head = f"<b>Rute Tiket Aktif</b> | {len(ordered)} tiket | ±{total_km:.1f} km (jarak tempuh)\n\n"
+
+    body = "\n\n".join(
+        _format_ticket_entry(i, t, include_date=False, include_number=False, with_note=True)
         for i, t in enumerate(ordered, 1)
     )
+    return head + body
 
 
 # ================================================================ konversi data sheet
@@ -1362,6 +1875,7 @@ def row_to_item(a):
         "address": a.get("alamat") or "-", "url": (a.get("link_maps") or "").strip(),
         "since": since, "coord": coord,
         "received_at": a.get("received_at") or "", "row": a.get("row", 10**9),
+        "note": (a.get("note") or "").strip(),
     }
 
 
@@ -1624,7 +2138,7 @@ async def process(tickets):
                 new_rows.append([
                     now, t["ticket_date"], t["inc"], t["jenis"], t["sa"], t["pic"], t["odp"],
                     t["name"], t["phone"], lat_str, lng_str,
-                    t["address"] or "-", t["url"], 1, now, t["layanan"],
+                    t["address"] or "-", t["url"], 1, now, t["layanan"], t.get("note") or "",
                 ])
                 logs.append([now, t["inc"], "BARU", t["ticket_date"]])
                 items.append(t)
@@ -1650,6 +2164,7 @@ async def process(tickets):
                         t.get("sa") or "-", t.get("pic") or "-", t.get("odp") or "-",
                         t.get("name") or "-", t.get("phone") or "-", lat_str, lng_str,
                         t["address"], t.get("url") or "", 1, now, t.get("layanan") or "-",
+                        t.get("note") or "",
                     ])
                     logs.append([now, inc_safe, "BARU", t.get("ticket_date") or today_str])
                     items.append(t)
@@ -1803,12 +2318,86 @@ async def cmd_create_ba(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     return
 
 
+async def cmd_add_note(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """/add_note <nomor_internet> <keterangan> - tambah/timpa note tiket aktif."""
+    msg = update.effective_message
+    args = ctx.args or []
+    if len(args) < 2:
+        await msg.reply_text(
+            "Format: /add_note <nomor internet> <keterangan>\n\n"
+            "Contoh:\n/add_note 142410352780 rumah cat biru, pagar hitam\n\n"
+            "Nomor internet = angka 14xxx di antara INC dan ODP pada tiket.",
+            reply_markup=MAIN_KB,
+        )
+        return
+
+    ident = args[0].strip()
+    note = " ".join(args[1:]).strip()
+
+    if not re.fullmatch(r"\d{8,16}", ident):
+        await msg.reply_text(
+            f"Nomor internet '{ident}' tidak valid.\n"
+            "Harus berupa 8-16 digit angka (contoh 142410352780).",
+            reply_markup=MAIN_KB,
+        )
+        return
+    if not ident.startswith("14"):
+        await msg.reply_text(
+            f"Nomor '{ident}' bukan nomor internet IndiHome (biasanya diawali 14).",
+            reply_markup=MAIN_KB,
+        )
+        return
+    if not note:
+        await msg.reply_text("Keterangan note tidak boleh kosong.", reply_markup=MAIN_KB)
+        return
+
+    try:
+        aktif = await asyncio.to_thread(store.load_aktif)
+    except Exception as e:
+        log.exception("load aktif gagal saat add_note")
+        await msg.reply_text(f"Gagal membaca tiket aktif: {e}", reply_markup=MAIN_KB)
+        return
+
+    target = None
+    for a in aktif.values():
+        if str(a.get("layanan") or "").strip() == ident:
+            target = a
+            break
+
+    if not target:
+        await msg.reply_text(
+            f"Nomor {ident} tidak ditemukan di tiket aktif.\n"
+            f"Total tiket aktif yang diperiksa: {len(aktif)}.\n\n"
+            "Pastikan nomor layanannya benar, atau tiket sudah ditutup.",
+            reply_markup=MAIN_KB,
+        )
+        return
+
+    try:
+        await asyncio.to_thread(store.set_note, target["inc"], note)
+    except Exception as e:
+        log.exception("gagal menyimpan note")
+        await msg.reply_text(f"Gagal menyimpan note: {e}", reply_markup=MAIN_KB)
+        return
+
+    item = row_to_item(dict(target, note=note))
+    await msg.reply_text(
+        "Note disimpan.\n\n" + _format_ticket_entry(
+            1, item, include_date=False, include_number=False, with_note=True
+        ),
+        parse_mode=ParseMode.HTML,
+        disable_web_page_preview=True,
+        reply_markup=MAIN_KB,
+    )
+
+
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Bot Tiket Home Survey\n\n"
         "/add_tiket - input tiket baru\n"
         "/aktif - daftar tiket aktif + rute\n"
         "/close_ticket - tutup tiket (tap INC)\n"
+        "/add_note - tambah catatan pada tiket aktif\n"
         "/moban_config - template moban config ganti ONT\n"
         "/bon_ont - template bon permintaan material ONT\n"
         "/create_BA - (kosong)",
@@ -2134,15 +2723,47 @@ async def show_aktif_by_location(update: Update, ctx: ContextTypes.DEFAULT_TYPE)
             it = row_to_item(a)
             it["status"] = "AKTIF"
             items.append(it)
+
+        no_loc = sorted([t for t in items if t.get("coord") is None], key=_no_loc_sort_key)
         located = [t for t in items if t.get("coord") is not None]
-        dm, fb = None, False
-        if located:
-            async with httpx.AsyncClient(headers=UA) as client:
-                pts = [start] + [t["coord"] for t in located]
-                dm, fb = await road_matrix(client, pts)
+
+        if not located:
+            await send_long(
+                msg,
+                build_aktif_report(items, start, order=no_loc, is_fallback=False),
+                html_mode=True,
+                reply_markup=MAIN_KB,
+            )
+            return
+
+        async with httpx.AsyncClient(headers=UA) as client:
+            pts = [start] + [t["coord"] for t in located]
+            cache = await asyncio.to_thread(store.load_jarak)
+            try:
+                dist, _dur = await compute_travel_matrix(
+                    client, pts, cache=cache, persist=store.save_jarak_rows
+                )
+            except RoutingError as exc:
+                log.error("Routing gagal: %s", exc)
+                await msg.reply_text(
+                    "Routing gagal, rute tidak bisa dihitung.\n"
+                    f"Detail: {exc}\n\n"
+                    "Perbaiki koneksi ke layanan routing lalu kirim lokasi lagi. "
+                    "Bot tidak memakai jarak garis lurus sebagai pengganti.",
+                    reply_markup=MAIN_KB,
+                )
+                return
+
+            clusters = build_clusters(located, dist)
+            ordered_located, _groups = plan_route(located, dist, clusters)
+            total_km = route_km([located.index(t) for t in ordered_located], dist)
+
         await send_long(
             msg,
-            build_aktif_report(items, start, dist_matrix=dm, is_fallback=fb),
+            build_aktif_report(
+                items, start, order=ordered_located + no_loc,
+                is_fallback=False, routing=True, total_km=total_km,
+            ),
             html_mode=True,
             reply_markup=MAIN_KB,
         )
@@ -2167,6 +2788,7 @@ async def post_init(app: Application):
         BotCommand("add_tiket", "Input tiket baru"),
         BotCommand("aktif", "Daftar tiket aktif & rute OSRM"),
         BotCommand("close_ticket", "Tutup tiket (tap INC)"),
+        BotCommand("add_note", "Tambah catatan pada tiket aktif"),
         BotCommand("moban_config", "Template moban config ganti ONT"),
         BotCommand("bon_ont", "Template bon permintaan material ONT"),
         BotCommand("create_BA", "(kosong)"),
@@ -2213,6 +2835,7 @@ def _build_application():
     app.add_handler(MessageHandler(U & filters.Regex(f"^{re.escape(MENU_AKTIF)}$"), show_aktif))
     app.add_handler(MessageHandler(U & filters.LOCATION, show_aktif_by_location))
     app.add_handler(MessageHandler(U & filters.Regex("^Batal$"), cancel))
+    app.add_handler(CommandHandler("add_note", cmd_add_note, filters=U))
     app.add_handler(CommandHandler("moban_config", cmd_moban_config, filters=U))
     app.add_handler(CommandHandler("bon_ont", cmd_bon_ont, filters=U))
     app.add_handler(CommandHandler("create_BA", cmd_create_ba, filters=U))
