@@ -1683,12 +1683,11 @@ async def process(tickets):
 MENU_ADD = "Add Tiket"
 MENU_CLOSE = "Close Ticket"
 MENU_AKTIF = "Tiket Aktif"
-MENU_KENDALA = "Kendala"
-MENU_RE = "^(" + "|".join(re.escape(x) for x in (MENU_ADD, MENU_CLOSE, MENU_AKTIF, MENU_KENDALA)) + ")$"
+MENU_RE = "^(" + "|".join(re.escape(x) for x in (MENU_ADD, MENU_CLOSE, MENU_AKTIF)) + ")$"
 MAIN_KB = ReplyKeyboardMarkup(
     [
         [MENU_ADD, MENU_CLOSE],
-        [KeyboardButton(MENU_AKTIF, request_location=True), MENU_KENDALA],
+        [KeyboardButton(MENU_AKTIF, request_location=True)],
     ],
     resize_keyboard=True,
 )
@@ -1767,81 +1766,56 @@ async def send_long(msg, text, html_mode=False, **kw):
         )
 
 
+async def cmd_moban_config(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Template laporan moban config (diganti ONT premium open all port)."""
+    text = (
+        "/moban#config#MJP\n"
+        "tiket : \n"
+        "no layanan : \n"
+        "sn ont lama : \n"
+        "sn ont baru : \n"
+        "Keluhan : Moban config ganti ont premium open all port (inet, IPTV, VOIP jika ada)\n"
+        f"teknisi & cp : Jatmiko 08212221350"
+    )
+    await update.effective_message.reply_text(text)
+
+
+async def cmd_bon_ont(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Template permintaan material (bon) ONT premium."""
+    bulan_id = (
+        "Januari", "Februari", "Maret", "April", "Mei", "Juni",
+        "Juli", "Agustus", "September", "Oktober", "November", "Desember",
+    )
+    now = datetime.now(TZ)
+    tanggal = f"{now.day} {bulan_id[now.month - 1]} {now.year}"
+    text = (
+        "moban req material\n"
+        "Nama Teknisi: JATMIKO\n"
+        f"NIK : {PETUGAS_NIK}\n"
+        f"Tanggal Ambil : {tanggal}\n\n"
+        "5 pcs ont premium"
+    )
+    await update.effective_message.reply_text(text)
+
+
+async def cmd_create_ba(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+    """Placeholder: belum ada output (akan diisi kemudian)."""
+    return
+
+
 async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     await update.message.reply_text(
         "Bot Tiket Home Survey\n\n"
         "/add_tiket - input tiket baru\n"
         "/aktif - daftar tiket aktif + rute\n"
-        "/kendala - daftar tiket kendala lokasi/data\n"
         "/close_ticket - tutup tiket (tap INC)\n"
-        "/kirim - kirim batch antrian WA berikutnya\n"
-        "/antrian - lihat file antrian WA",
+        "/moban_config - template moban config ganti ONT\n"
+        "/bon_ont - template bon permintaan material ONT\n"
+        "/create_BA - (kosong)",
         reply_markup=MAIN_KB,
     )
 
 
-async def cmd_antrian(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    msg = update.effective_message
-    rows = load_antrian()
-    if not rows:
-        await msg.reply_text(
-            "Belum ada antrian WA. Proses tiket via /add_tiket dulu.", reply_markup=MAIN_KB
-        )
-        return
-    n_aktif = sum(r["status"] == "AKTIF" for r in rows)
-    n_sent = sum(r["status"] == "SENT" for r in rows)
-    n_selesai = sum(r["status"] == "SELESAI" for r in rows)
-    content = "\n".join(_antrian_to_line(r) for r in rows).encode("utf-8")
-    document = io.BytesIO(content)
-    document.name = os.path.basename(ANTRIAN_FILE)
-    await msg.reply_document(
-        document=document,
-        filename=document.name,
-        caption=f"Antrian WA: {n_aktif} AKTIF | {n_sent} SENT | {n_selesai} SELESAI",
-    )
-
-
-async def cmd_kirim(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    msg = update.effective_message
-    rows = load_antrian()
-    aktif = [r for r in rows if r["status"] == "AKTIF"]
-    sent = [r for r in rows if r["status"] == "SENT"]
-    if not aktif:
-        if sent:
-            await msg.reply_text(
-                f"Semua {len(sent)} tiket sudah dikirim (SENT). Tutup tiket via /close_ticket, "
-                "lalu ketik /kirim lagi untuk batch berikutnya.",
-                reply_markup=MAIN_KB,
-            )
-        else:
-            await msg.reply_text("Tidak ada tiket AKTIF dalam antrian.", reply_markup=MAIN_KB)
-        return
-
-    batch = aktif[:KIRIM_BATCH]
-    e = html.escape
-    lines = [f"<b>Kirim WA — {len(batch)} tiket</b> (sisa {len(aktif) - len(batch)} AKTIF)"]
-    for i, r in enumerate(batch, 1):
-        wa = _wa_link_from_row(r)
-        inc_part = f'<code>{e(r["inc"])}</code>'
-        phone_part = f'<a href="{e(wa)}">{e(r["telepon"])}</a>' if wa else e(r["telepon"])
-        lines.append(f"{i}. {inc_part} | {e(r['nama'])} | {phone_part}")
-    lines.append("Tekan nomor telepon untuk kirim WA. INC bisa di-hold untuk disalin. Tutup tiket via /close_ticket, lalu /kirim lagi.")
-
-    await asyncio.to_thread(mark_antrian_status, [r["inc"] for r in batch], "SENT")
-    await send_long(msg, "\n\n".join(lines), html_mode=True, reply_markup=MAIN_KB)
-
-    rows_after = load_antrian()
-    content = "\n".join(_antrian_to_line(r) for r in rows_after).encode("utf-8")
-    document = io.BytesIO(content)
-    document.name = os.path.basename(ANTRIAN_FILE)
-    await msg.reply_document(
-        document=document,
-        filename=document.name,
-        caption="File antrian WA terbaru (penanda AKTIF/SENT/SELESAI).",
-    )
-
-
-# ---- add tiket
 async def add_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
     ctx.user_data["buf"] = []
     ctx.user_data["raw_input_parts"] = []
@@ -1980,7 +1954,7 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "Selesai diproses\n\n"
         f"Baru: {n_baru} | Sudah aktif (duplikat diabaikan): {n_lama}\n"
         f"Tanpa lokasi (di urutan atas): {n_noloc}\n"
-        f"Kendala dicatat: {len(open_kendala)} (cek /kendala)\n"
+        f"Kendala dicatat: {len(open_kendala)}\n"
         f"Sudah selesai (dilewati): {len(skipped)}"
     )
     for n, t in enumerate(ordered, 1):
@@ -1993,12 +1967,12 @@ async def add_process(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         ))
     if failed:
         extra.append("\n".join(
-            ["Tiket tanpa koordinat (sudah ditaruh paling atas & masuk /kendala):"]
+            ["Tiket tanpa koordinat (sudah ditaruh paling atas & dicatat sebagai kendala):"]
             + [f"- {t['inc']} | {t['name']} ({t['phone']})" for t in failed]
         ))
     if open_kendala:
         extra.append("\n".join(
-            ["Rincian kendala OPEN (ketik /kendala untuk daftar lengkap):"]
+            ["Rincian kendala OPEN:"]
             + [f"- {k['inc']} [{k['jenis_kendala']}]: {k['detail']}" for k in open_kendala]
         ))
     if extra:
@@ -2178,103 +2152,6 @@ async def show_aktif_by_location(update: Update, ctx: ContextTypes.DEFAULT_TYPE)
 
 
 # ---- kendala
-async def show_kendala(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-    msg = update.effective_message
-    e = html.escape
-    try:
-        open_rows = await asyncio.to_thread(store.load_kendala, "OPEN")
-        aktif_map = await asyncio.to_thread(store.load_aktif)
-
-        seen_loc_incs = {
-            r.get("inc") for r in open_rows
-            if r.get("jenis_kendala") in ("LOKASI_KOSONG", "LOKASI_GAGAL_DIBACA")
-        }
-        seen_contact_incs = {
-            r.get("inc") for r in open_rows
-            if r.get("jenis_kendala") == "KONTAK_KOSONG"
-        }
-        extra_rows = []
-        for inc, a in aktif_map.items():
-            it = row_to_item(a)
-            if it.get("coord") is None and inc not in seen_loc_incs:
-                has_url = bool(it.get("url"))
-                extra_rows.append({
-                    "logged_at": a.get("received_at") or "",
-                    "ticket_date": norm_date(a.get("ticket_date", ""), "-"),
-                    "inc": inc,
-                    "jenis_kendala": "LOKASI_GAGAL_DIBACA" if has_url else "LOKASI_KOSONG",
-                    "detail": f"Koordinat gagal dibaca: {it['url']}" if has_url else "Tiket tidak memiliki link lokasi",
-                    "odp": it.get("odp") or "-",
-                    "nama": it.get("name") or "-",
-                    "telepon": it.get("phone") or "-",
-                    "layanan": it.get("layanan") or "-",
-                    "link_maps": it.get("url") or "-",
-                    "status": "OPEN",
-                })
-            no_name, no_phone = _is_missing_contact(it)
-            if (no_name or no_phone) and inc not in seen_contact_incs:
-                extra_rows.append({
-                    "logged_at": a.get("received_at") or "",
-                    "ticket_date": norm_date(a.get("ticket_date", ""), "-"),
-                    "inc": inc,
-                    "jenis_kendala": "KONTAK_KOSONG",
-                    "detail": "Nama/nomor telepon kosong",
-                    "odp": it.get("odp") or "-",
-                    "nama": it.get("name") or "-",
-                    "telepon": it.get("phone") or "-",
-                    "layanan": it.get("layanan") or "-",
-                    "link_maps": it.get("url") or "-",
-                    "status": "OPEN",
-                })
-
-        all_open = open_rows + extra_rows
-        if not all_open:
-            await msg.reply_text("Tidak ada tiket kendala (OPEN) saat ini.", reply_markup=MAIN_KB)
-            return
-
-        priority = {
-            "LOKASI_KOSONG": 0,
-            "LOKASI_GAGAL_DIBACA": 1,
-            "KONTAK_KOSONG": 2,
-            "ALAMAT_TIDAK_DITEMUKAN": 3,
-            "FORMAT_TIKET_RUSAK": 4,
-            "ERROR_LAINNYA": 5,
-        }
-        all_open.sort(
-            key=lambda d: (
-                priority.get(d.get("jenis_kendala", ""), 9),
-                date_key(norm_date(d.get("ticket_date", ""), "")),
-                d.get("inc", ""),
-            )
-        )
-
-        paras = [f"<b>Tiket Kendala ({len(all_open)} tiket)</b>"]
-        for n, d in enumerate(all_open, 1):
-            inc = (d.get("inc") or "-").strip()
-            jk = d.get("jenis_kendala") or "-"
-            link = (d.get("link_maps") or "").strip()
-
-            t_obj = {
-                "inc": inc,
-                "name": d.get("nama") or "-",
-                "phone": d.get("telepon") or "-",
-                "layanan": d.get("layanan") or "-",
-                "odp": d.get("odp") or "-",
-                "ticket_date": norm_date(d.get("ticket_date", ""), "-"),
-                "url": link,
-            }
-            tap_inc = inc != "-" and inc in aktif_map
-            paras.append(_format_ticket_entry(
-                n, t_obj, include_date=False, include_number=True,
-                inc_tap=tap_inc, extra_field=jk,
-            ))
-
-        await send_long(msg, "\n\n".join(paras), html_mode=True, reply_markup=MAIN_KB)
-    except Exception as err:
-        log.exception("kendala gagal")
-        await msg.reply_text(f"Error /kendala: {err}", reply_markup=MAIN_KB)
-
-
 async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
     log.error("Unhandled error", exc_info=ctx.error)
     if isinstance(update, Update) and update.effective_message:
@@ -2289,10 +2166,10 @@ async def post_init(app: Application):
         BotCommand("start", "Menu utama bot"),
         BotCommand("add_tiket", "Input tiket baru"),
         BotCommand("aktif", "Daftar tiket aktif & rute OSRM"),
-        BotCommand("kendala", "Daftar tiket kendala lokasi & data"),
         BotCommand("close_ticket", "Tutup tiket (tap INC)"),
-        BotCommand("kirim", "Kirim batch antrian WA berikutnya"),
-        BotCommand("antrian", "Lihat file antrian WA"),
+        BotCommand("moban_config", "Template moban config ganti ONT"),
+        BotCommand("bon_ont", "Template bon permintaan material ONT"),
+        BotCommand("create_BA", "(kosong)"),
         BotCommand("cancel", "Batalkan proses saat ini"),
     ])
 
@@ -2336,10 +2213,9 @@ def _build_application():
     app.add_handler(MessageHandler(U & filters.Regex(f"^{re.escape(MENU_AKTIF)}$"), show_aktif))
     app.add_handler(MessageHandler(U & filters.LOCATION, show_aktif_by_location))
     app.add_handler(MessageHandler(U & filters.Regex("^Batal$"), cancel))
-    app.add_handler(CommandHandler("kendala", show_kendala, filters=U))
-    app.add_handler(MessageHandler(U & filters.Regex(f"^{re.escape(MENU_KENDALA)}$"), show_kendala))
-    app.add_handler(CommandHandler("kirim", cmd_kirim, filters=U))
-    app.add_handler(CommandHandler("antrian", cmd_antrian, filters=U))
+    app.add_handler(CommandHandler("moban_config", cmd_moban_config, filters=U))
+    app.add_handler(CommandHandler("bon_ont", cmd_bon_ont, filters=U))
+    app.add_handler(CommandHandler("create_BA", cmd_create_ba, filters=U))
     app.add_error_handler(on_error)
     return app
 
