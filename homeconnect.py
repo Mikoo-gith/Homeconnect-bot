@@ -2400,7 +2400,7 @@ async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         "/add_note - tambah catatan pada tiket aktif\n"
         "/moban_config - template moban config ganti ONT\n"
         "/bon_ont - template bon permintaan material ONT\n"
-        "/create_BA - (kosong)",
+        "/create_ba - (kosong)",
         reply_markup=MAIN_KB,
     )
 
@@ -2791,7 +2791,7 @@ async def post_init(app: Application):
         BotCommand("add_note", "Tambah catatan pada tiket aktif"),
         BotCommand("moban_config", "Template moban config ganti ONT"),
         BotCommand("bon_ont", "Template bon permintaan material ONT"),
-        BotCommand("create_BA", "(kosong)"),
+        BotCommand("create_ba", "(kosong)"),
         BotCommand("cancel", "Batalkan proses saat ini"),
     ])
 
@@ -2838,7 +2838,7 @@ def _build_application():
     app.add_handler(CommandHandler("add_note", cmd_add_note, filters=U))
     app.add_handler(CommandHandler("moban_config", cmd_moban_config, filters=U))
     app.add_handler(CommandHandler("bon_ont", cmd_bon_ont, filters=U))
-    app.add_handler(CommandHandler("create_BA", cmd_create_ba, filters=U))
+    app.add_handler(CommandHandler("create_ba", cmd_create_ba, filters=U))
     app.add_error_handler(on_error)
     return app
 
