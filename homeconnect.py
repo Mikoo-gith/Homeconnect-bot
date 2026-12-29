@@ -12,6 +12,7 @@ import os
 import re
 import statistics
 import threading
+import time
 from datetime import datetime
 from urllib.parse import quote, unquote
 from zoneinfo import ZoneInfo
@@ -2783,23 +2784,38 @@ async def on_error(update, ctx: ContextTypes.DEFAULT_TYPE):
 
 
 async def post_init(app: Application):
-    await app.bot.set_my_commands([
-        BotCommand("start", "Menu utama bot"),
-        BotCommand("add_tiket", "Input tiket baru"),
-        BotCommand("aktif", "Daftar tiket aktif & rute OSRM"),
-        BotCommand("close_ticket", "Tutup tiket (tap INC)"),
-        BotCommand("add_note", "Tambah catatan pada tiket aktif"),
-        BotCommand("moban_config", "Template moban config ganti ONT"),
-        BotCommand("bon_ont", "Template bon permintaan material ONT"),
-        BotCommand("create_ba", "(kosong)"),
-        BotCommand("cancel", "Batalkan proses saat ini"),
-    ])
+    try:
+        await app.bot.set_my_commands([
+            BotCommand("start", "Menu utama bot"),
+            BotCommand("add_tiket", "Input tiket baru"),
+            BotCommand("aktif", "Daftar tiket aktif & rute OSRM"),
+            BotCommand("close_ticket", "Tutup tiket (tap INC)"),
+            BotCommand("add_note", "Tambah catatan pada tiket aktif"),
+            BotCommand("moban_config", "Template moban config ganti ONT"),
+            BotCommand("bon_ont", "Template bon permintaan material ONT"),
+            BotCommand("create_ba", "(kosong)"),
+            BotCommand("cancel", "Batalkan proses saat ini"),
+        ])
+    except Exception as exc:
+        # Menu command hanya pelengkap tampilan. Kalau Telegram menolak,
+        # bot tidak boleh ikut mati — cukup dicatat di log.
+        log.warning("set_my_commands gagal (bot tetap jalan): %s", exc)
 
 
 def _build_application():
     global store
     store = Store()
-    app = Application.builder().token(BOT_TOKEN).post_init(post_init).build()
+    app = (
+        Application.builder()
+        .token(BOT_TOKEN)
+        .connect_timeout(20)
+        .read_timeout(30)
+        .pool_timeout(20)
+        .get_updates_connect_timeout(20)
+        .get_updates_read_timeout(40)
+        .post_init(post_init)
+        .build()
+    )
 
     non_menu_text = U & filters.TEXT & ~filters.COMMAND & ~filters.Regex(MENU_RE)
     conv = ConversationHandler(
@@ -2844,8 +2860,42 @@ def _build_application():
 
 
 def main():
-    app = _build_application()
-    app.run_polling()
+    """Jalankan bot dengan auto-restart yang tahan banting.
+
+    Aman dipanggil dari thread Streamlit: event loop dibuat baru di setiap
+    percobaan (run_polling menutup loop miliknya saat selesai, sehingga
+    memakai ulang loop yang sama akan langsung gagal "Event loop is closed").
+    """
+    attempt = 0
+    while True:
+        started = time.monotonic()
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        try:
+            app = _build_application()
+            app.run_polling(stop_signals=None, bootstrap_retries=-1)
+            log.warning("Polling berhenti tanpa exception — bot dijalankan ulang.")
+        except (KeyboardInterrupt, SystemExit):
+            log.info("Bot dihentikan manual.")
+            return
+        except Exception as exc:
+            attempt += 1
+            log.error("Bot crash (attempt %s): %s: %s", attempt, type(exc).__name__, exc)
+        finally:
+            try:
+                if not loop.is_closed():
+                    loop.close()
+            except Exception:
+                pass
+            try:
+                asyncio.set_event_loop(None)
+            except Exception:
+                pass
+
+        # Kalau bot sempat jalan lama sebelum crash, mulai hitungan backoff dari awal.
+        if time.monotonic() - started > 60:
+            attempt = 0
+        time.sleep(min(30, max(2, 2 ** min(attempt, 4))))
 
 
 def _is_streamlit_runtime():
@@ -2862,13 +2912,7 @@ if __name__ == "__main__":
 
         @st.cache_resource
         def _start_bot_daemon():
-            def _runner():
-                loop = asyncio.new_event_loop()
-                asyncio.set_event_loop(loop)
-                app = _build_application()
-                app.run_polling(stop_signals=None)
-
-            t = threading.Thread(target=_runner, daemon=True, name="telegram-bot-polling")
+            t = threading.Thread(target=main, daemon=True, name="telegram-bot-polling")
             t.start()
             return t
 

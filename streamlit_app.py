@@ -31,17 +31,7 @@ import homeconnect  # noqa: E402
 
 @st.cache_resource
 def start_bot_once():
-    def _runner():
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        while True:
-            try:
-                homeconnect.main()
-            except Exception as e:
-                print(f"[BOT RESTART] Error: {e}")
-                time.sleep(5)
-
-    t = threading.Thread(target=_runner, daemon=True, name="TelegramBotThread")
+    t = threading.Thread(target=homeconnect.main, daemon=True, name="TelegramBotThread")
     t.start()
     return t
 
