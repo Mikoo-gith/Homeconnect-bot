@@ -26,6 +26,7 @@ from telegram import (
     ReplyKeyboardMarkup, Update,
 )
 from telegram.constants import ParseMode
+from telegram.error import RetryAfter
 from telegram.ext import (
     Application, CallbackQueryHandler, CommandHandler, ContextTypes,
     ConversationHandler, MessageHandler, filters,
@@ -1155,12 +1156,66 @@ def _or_tools_open_path(matrix, time_limit_s=None):
     return order
 
 
+def _heuristic_block_order(block, entry_node, dist):
+    """Urutan kunjungan satu blok untuk blok besar (tanpa DP eksak).
+
+    Nearest-neighbour lalu perbaikan 2-opt/insertion berorientasi. Dipakai agar
+    klaster besar (mis. 20 tiket dalam satu perumahan) tidak memicu ledakan
+    2^k pada Held-Karp yang membuat bot berhenti merespons.
+    """
+    nodes = list(block)
+    if len(nodes) <= 1:
+        return (dist[entry_node][nodes[0] + 1] if nodes else 0.0), nodes
+
+    def path_cost(seq, start_node):
+        total = dist[start_node][seq[0] + 1]
+        for i in range(len(seq) - 1):
+            total += dist[seq[i] + 1][seq[i + 1] + 1]
+        return total
+
+    seq, pool, cur = [], nodes[:], entry_node
+    while pool:
+        nxt = min(pool, key=lambda m: dist[cur][m + 1])
+        seq.append(nxt)
+        pool.remove(nxt)
+        cur = nxt + 1
+
+    best_cost = path_cost(seq, entry_node)
+    improved = True
+    rounds = 0
+    while improved and rounds < 200:
+        improved = False
+        rounds += 1
+        for i in range(len(seq) - 1):
+            for j in range(i + 1, len(seq)):
+                cand = seq[:i] + seq[i:j + 1][::-1] + seq[j + 1:]
+                c = path_cost(cand, entry_node)
+                if c + 1e-6 < best_cost:
+                    seq, best_cost, improved = cand, c, True
+        for seg_len in (1, 2, 3):
+            if seg_len >= len(seq):
+                continue
+            for i in range(len(seq) - seg_len + 1):
+                seg = seq[i:i + seg_len]
+                rest = seq[:i] + seq[i + seg_len:]
+                for ins in range(len(rest) + 1):
+                    if ins == i:
+                        continue
+                    cand = rest[:ins] + seg + rest[ins:]
+                    c = path_cost(cand, entry_node)
+                    if c + 1e-6 < best_cost:
+                        seq, best_cost, improved = cand, c, True
+    return best_cost, seq
+
+
 def _best_internal(block, entry_node, dist):
     """Urutan terbaik mengunjungi satu blok mulai dari entry_node (indeks matriks)."""
     BIG = float("inf")
     k = len(block)
     if k == 1:
         return dist[entry_node][block[0] + 1], [block[0]]
+    if k > 10:
+        return _heuristic_block_order(block, entry_node, dist)
     dp = {}
     for i, node in enumerate(block):
         dp[((1 << i), i)] = (dist[entry_node][node + 1], (node,))
@@ -1199,12 +1254,29 @@ def _block_dp_order(blocks, dist, time_limit_s=None):
     if n_blocks == 1:
         return _best_internal(blocks[0], 0, dist)[1]
 
+    # Batas waktu: DP atas blok bersifat 2^n_blocks. Kalau melewati anggaran,
+    # kembalikan None agar pemanggil memakai heuristik (jangan sampai bot hang).
+    budget = time_limit_s or min(6.0, float(ROUTE_TIME_LIMIT_S) + 2.0)
+    deadline = time.monotonic() + budget
+    expand_cache = {}
+
     def expand(prev_node, bi):
         """Semua (cost, path) untuk mengunjungi blok bi mulai dari prev_node."""
+        ck = (prev_node, bi)
+        if ck in expand_cache:
+            return expand_cache[ck]
         bl = blocks[bi]
         k = len(bl)
         if k == 1:
-            return [(dist[prev_node][bl[0] + 1], (bl[0],))]
+            res = [(dist[prev_node][bl[0] + 1], (bl[0],))]
+            expand_cache[ck] = res
+            return res
+        if k > 10:
+            # Blok besar: jangan 2^k, cukup satu jalur heuristik terbaik.
+            cost, seq = _heuristic_block_order(bl, prev_node, dist)
+            res = [(cost, tuple(seq))]
+            expand_cache[ck] = res
+            return res
         dp = {}
         for i, node in enumerate(bl):
             dp[((1 << i), i)] = (dist[prev_node][node + 1], (node,))
@@ -1221,10 +1293,14 @@ def _block_dp_order(blocks, dist, time_limit_s=None):
                     if cand < dp.get((nm, nxt), (BIG, ()))[0]:
                         dp[nm, nxt] = (cand, cur[1] + (bl[nxt],))
         full = (1 << k) - 1
-        return [r for last in range(k) if (r := dp.get((full, last)))]
+        res = [r for last in range(k) if (r := dp.get((full, last)))]
+        expand_cache[ck] = res
+        return res
 
     states = {}
     for bi in range(n_blocks):
+        if time.monotonic() > deadline:
+            return None
         for cost, path in expand(0, bi):
             key = (1 << bi, path[-1])
             if cost < states.get(key, (BIG, None))[0]:
@@ -1233,6 +1309,8 @@ def _block_dp_order(blocks, dist, time_limit_s=None):
     for _ in range(n_blocks - 1):
         nxt_states = {}
         for (mask, last_node), (cost, npath) in states.items():
+            if time.monotonic() > deadline:
+                return None
             for bi in range(n_blocks):
                 if mask & (1 << bi):
                     continue
@@ -1320,6 +1398,9 @@ def plan_route(items, dist, clusters, time_limit_s=None):
 
     if len(blocks) <= 10:
         idx_order = _block_dp_order(blocks, dist, time_limit_s=time_limit_s)
+        if not idx_order:
+            # DP melewati anggaran waktu -> pakai heuristik blok (tetap jaga kontiguitas klaster)
+            idx_order = _order_blocks_greedy(blocks, dist)
     else:
         idx_order = _order_blocks_greedy(blocks, dist)
 
@@ -2276,10 +2357,21 @@ async def send_long(msg, text, html_mode=False, **kw):
     pm = ParseMode.HTML if html_mode else None
     chunks = split_text(text, html_mode=html_mode)
     for i, c in enumerate(chunks):
-        await msg.reply_text(
-            c, parse_mode=pm, disable_web_page_preview=True,
-            **(kw if i == len(chunks) - 1 else {}),
-        )
+        try:
+            await msg.reply_text(
+                c, parse_mode=pm, disable_web_page_preview=True,
+                **(kw if i == len(chunks) - 1 else {}),
+            )
+        except RetryAfter as exc:
+            # Telegram membatasi laju kirim (~20 pesan/menit per chat). Tunggu
+            # sesuai anjuran server lalu kirim ulang potongan yang sama.
+            wait = float(getattr(exc.retry_after, "total_seconds", lambda: 1)()) + 1.0
+            log.warning("Flood control Telegram saat kirim daftar: tunggu %.0fs", wait)
+            await asyncio.sleep(min(wait, 60.0))
+            await msg.reply_text(
+                c, parse_mode=pm, disable_web_page_preview=True,
+                **(kw if i == len(chunks) - 1 else {}),
+            )
 
 
 async def cmd_moban_config(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
@@ -2755,8 +2847,8 @@ async def show_aktif_by_location(update: Update, ctx: ContextTypes.DEFAULT_TYPE)
                 )
                 return
 
-            clusters = build_clusters(located, dist)
-            ordered_located, _groups = plan_route(located, dist, clusters)
+            clusters = await asyncio.to_thread(build_clusters, located, dist)
+            ordered_located, _groups = await asyncio.to_thread(plan_route, located, dist, clusters)
             total_km = route_km([located.index(t) for t in ordered_located], dist)
 
         await send_long(
